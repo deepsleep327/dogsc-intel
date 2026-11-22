@@ -39,6 +39,7 @@ public sealed partial class MainWindow : Window
     private CaptureSource _mode = CaptureSource.Display;
     private Storyboard? _dotStoryboard;
     private EditorWindow? _editorWindow;
+    private string? _editorSessionDirectory;
     private bool _busy;
     private bool _dragging;
     private PointInt32 _dragCursor;
@@ -79,13 +80,11 @@ public sealed partial class MainWindow : Window
             centerOnWorkArea: savedCenter is null,
             savedCenter: savedCenter);
 
-        Closed += (_, _) =>
+        Closed += async (_, _) =>
         {
             IslandWindow.SaveCenter(this);
-            if (_controller.IsRecording)
-            {
-                try { _controller.StopAsync().GetAwaiter().GetResult(); } catch { }
-            }
+            // 收尾可能耗时数秒（写清单、关闭编码器），不能在 UI 线程同步等待。
+            try { await _controller.StopAsync(); } catch { }
         };
     }
 
@@ -538,25 +537,38 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        // 已打开的编辑器属于另一次录制时，关闭旧实例再打开当前录制。
         if (_editorWindow is not null)
         {
-            _editorWindow.Activate();
-            return;
+            if (_editorSessionDirectory == _lastResult.PackageDirectory)
+            {
+                _editorWindow.Activate();
+                return;
+            }
+
+            _editorWindow.Close();
+            _editorWindow = null;
+            _editorSessionDirectory = null;
         }
 
         var editor = new EditorWindow(_lastResult.PackageDirectory);
-        editor.Closed += (_, _) => _editorWindow = null;
+        editor.Closed += (_, _) =>
+        {
+            if (_editorWindow == editor)
+            {
+                _editorWindow = null;
+                _editorSessionDirectory = null;
+            }
+        };
         _editorWindow = editor;
+        _editorSessionDirectory = _lastResult.PackageDirectory;
         editor.Activate();
     }
 
     private async void ExitClick(object sender, RoutedEventArgs e)
     {
-        if (_controller.IsRecording)
-        {
-            try { await _controller.StopAsync(); } catch { }
-        }
-
+        // StopAsync 会等待可能正在进行的收尾，再退出进程。
+        try { await _controller.StopAsync(); } catch { }
         Close();
     }
 

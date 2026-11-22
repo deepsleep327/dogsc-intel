@@ -426,7 +426,7 @@ public sealed partial class EditorWindow : Window
                 .OrderBy(clip => clip.StartTime)
                 .ToArray();
             _ = ZoomTrack.Create(next, _map.OutputDuration);
-            if (next.SequenceEqual(_zoomClips))
+            if (ZoomClipsEqual(next, _zoomClips))
             {
                 return false;
             }
@@ -463,6 +463,56 @@ public sealed partial class EditorWindow : Window
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 缩放片段按值比较。record 默认相等对 Keyframes 列表退化为引用比较，
+    /// 数值未变的提交（拖回原位等）会被误判为变化而入撤销栈。
+    /// </summary>
+    private static bool ZoomClipsEqual(
+        IReadOnlyList<ZoomClip> left,
+        IReadOnlyList<ZoomClip> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < left.Count; index++)
+        {
+            ZoomClip a = left[index];
+            ZoomClip b = right[index];
+            if (a.Id != b.Id
+                || Math.Abs(a.StartTime - b.StartTime) > 1e-9
+                || Math.Abs(a.Duration - b.Duration) > 1e-9
+                || Math.Abs(a.Scale - b.Scale) > 1e-9
+                || Math.Abs(a.FocusX - b.FocusX) > 1e-9
+                || Math.Abs(a.FocusY - b.FocusY) > 1e-9
+                || a.Easing != b.Easing)
+            {
+                return false;
+            }
+
+            IReadOnlyList<ZoomKeyframe> aKeyframes = a.Keyframes ?? [];
+            IReadOnlyList<ZoomKeyframe> bKeyframes = b.Keyframes ?? [];
+            if (aKeyframes.Count != bKeyframes.Count)
+            {
+                return false;
+            }
+
+            for (int keyframe = 0; keyframe < aKeyframes.Count; keyframe++)
+            {
+                if (Math.Abs(aKeyframes[keyframe].Time - bKeyframes[keyframe].Time) > 1e-9
+                    || Math.Abs(aKeyframes[keyframe].Scale - bKeyframes[keyframe].Scale) > 1e-9
+                    || Math.Abs(aKeyframes[keyframe].FocusX - bKeyframes[keyframe].FocusX) > 1e-9
+                    || Math.Abs(aKeyframes[keyframe].FocusY - bKeyframes[keyframe].FocusY) > 1e-9)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private void CommitEdit(
@@ -1434,9 +1484,32 @@ public sealed partial class EditorWindow : Window
         accelerator.Invoked += (_, args) =>
         {
             args.Handled = true;
+            // ContentDialog 不拦截全局加速器：模态框打开期间短路所有编辑命令，
+            // 避免在对话框背后偷偷改写工程。
+            if (_modalDialogs > 0 || _exporting)
+            {
+                return;
+            }
+
             action();
         };
         Root.KeyboardAccelerators.Add(accelerator);
+    }
+
+    private int _modalDialogs;
+
+    /// <summary>带计数守卫的模态对话框展示；打开期间屏蔽全局快捷键。</summary>
+    private async Task<ContentDialogResult> ShowDialogGuardedAsync(ContentDialog dialog)
+    {
+        _modalDialogs++;
+        try
+        {
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            _modalDialogs--;
+        }
     }
 
     private void Undo()
@@ -1785,6 +1858,17 @@ public sealed partial class EditorWindow : Window
 
     private async Task ShowErrorAsync(string title, string message, bool closeAfter)
     {
+        // 窗口可能在导出/加载的异步收尾前就已关闭，此时 XamlRoot 为 null。
+        if (Root.XamlRoot is null)
+        {
+            if (closeAfter)
+            {
+                Close();
+            }
+
+            return;
+        }
+
         var dialog = new ContentDialog
         {
             Title = title,
@@ -1794,7 +1878,7 @@ public sealed partial class EditorWindow : Window
             XamlRoot = Root.XamlRoot,
         };
 
-        try { await dialog.ShowAsync(); } catch { }
+        try { await ShowDialogGuardedAsync(dialog); } catch { }
         if (closeAfter)
         {
             Close();
@@ -1830,13 +1914,38 @@ public sealed partial class EditorWindow : Window
             return;
         }
 
+        IReadOnlyList<ZoomClip> planned = AutoZoomPlanner.Plan(_map, _pointerEvents);
+        if (planned.Count == 0)
+        {
+            if (_zoomClips.Count == 0)
+            {
+                SetStatus("没有可用的点击来生成自动跟随（点击可能都在被删除的素材内）");
+                return;
+            }
+
+            if (ApplyZoomEdit(
+                    () => planned,
+                    "已清空缩放片段：可跟随的点击都在被删除的素材内"))
+            {
+                _selectedZoomId = null;
+                Timeline.SetZoomSelection(null);
+                UpdatePreviewZoom();
+            }
+
+            return;
+        }
+
         if (ApplyZoomEdit(
-                () => AutoZoomPlanner.Plan(_map, _pointerEvents),
+                () => planned,
                 "已按点击生成自动跟随包络 · 可继续手动微调"))
         {
             _selectedZoomId = null;
             Timeline.SetZoomSelection(null);
             UpdatePreviewZoom();
+        }
+        else
+        {
+            SetStatus("自动跟随结果与当前缩放片段一致");
         }
     }
 
@@ -1853,8 +1962,10 @@ public sealed partial class EditorWindow : Window
             return;
         }
 
+        // 播放头在时间线末端时 SourceTimeAt 返回 null；回退到最后一段的末尾，
+        // 并往回收一点保证 OutputTimeForSourceTime 能映射回输出时间（否则标记永久不可见）。
         double sourceTime = _map.SourceTimeAt(_playhead)
-            ?? _map.Segments[^1].SourceEnd;
+            ?? Math.Max(_map.Segments[^1].SourceEnd - TimelineMap.Epsilon * 2, 0);
         int nextNumber = _project.RecordingMarkers.Count == 0
             ? 1
             : _project.RecordingMarkers.Max(marker => marker.Number) + 1;
@@ -2009,15 +2120,43 @@ public sealed partial class EditorWindow : Window
                 return;
             }
 
-            // 粘贴到播放头：整组片段按播放头对齐，保留相对时序。
+            // 粘贴到播放头：整组片段按播放头对齐，保留相对时序；
+            // 末端放不下的部分截断，短到无法成立的片段丢弃。
             double offset = _playhead - source.StartTime;
-            var pasted = payload.Clips
-                .Select(clip => clip with
+            double total = _map.OutputDuration;
+            var pasted = new List<ZoomClip>();
+            foreach (ZoomClip clip in payload.Clips)
+            {
+                double start = Math.Clamp(clip.StartTime + offset, 0, total);
+                double duration = Math.Min(clip.Duration, total - start);
+                if (duration <= 0.05)
+                {
+                    continue;
+                }
+
+                IReadOnlyList<ZoomKeyframe>? keyframes = clip.Keyframes;
+                if (keyframes is { Count: > 0 })
+                {
+                    keyframes = keyframes
+                        .Where(keyframe => keyframe.Time <= duration)
+                        .ToList();
+                }
+
+                pasted.Add(clip with
                 {
                     Id = Guid.NewGuid(),
-                    StartTime = Math.Clamp(clip.StartTime + offset, 0, _map.OutputDuration),
-                })
-                .ToList();
+                    StartTime = start,
+                    Duration = duration,
+                    Keyframes = keyframes,
+                });
+            }
+
+            if (pasted.Count == 0)
+            {
+                SetStatus("播放头之后放不下粘贴的缩放片段");
+                return;
+            }
+
             ApplyZoomEdit(
                 () => [.. _zoomClips, .. pasted],
                 "已粘贴缩放片段",
@@ -2136,7 +2275,7 @@ public sealed partial class EditorWindow : Window
 
         try
         {
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            if (await ShowDialogGuardedAsync(dialog) != ContentDialogResult.Primary)
             {
                 return;
             }
@@ -2148,13 +2287,22 @@ public sealed partial class EditorWindow : Window
 
         CanvasAspectRatio ratio = ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)];
         double? customRatio = null;
-        if (ratio == CanvasAspectRatio.Custom
-            && double.TryParse(
-                customRatioBox.Text,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out double parsed))
+        bool customRatioUnparsed = false;
+        if (ratio == CanvasAspectRatio.Custom)
         {
-            customRatio = parsed;
+            string customText = customRatioBox.Text.Trim();
+            if (customText.Length > 0
+                && double.TryParse(
+                    customText,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out double parsed))
+            {
+                customRatio = parsed;
+            }
+            else
+            {
+                customRatioUnparsed = customText.Length > 0;
+            }
         }
 
         var appearance = new CanvasAppearance(
@@ -2169,7 +2317,11 @@ public sealed partial class EditorWindow : Window
         _project = _project.WithCanvas(appearance);
         SaveNow();
         UpdatePreviewZoom();
-        SetStatus($"画面外观已更新 · {ratio.ToRawValue()} · 留白 {paddingSlider.Value:0}%");
+        SetStatus(
+            $"画面外观已更新 · {ratio.ToRawValue()} · 留白 {paddingSlider.Value:0}%"
+            + (customRatioUnparsed
+                ? " · 自定义比例无法解析，已按源比例处理"
+                : ""));
     }
 
     private static Slider CreateSlider(
@@ -2257,7 +2409,7 @@ public sealed partial class EditorWindow : Window
 
         try
         {
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            if (await ShowDialogGuardedAsync(dialog) != ContentDialogResult.Primary)
             {
                 return;
             }
@@ -2299,43 +2451,53 @@ public sealed partial class EditorWindow : Window
             return;
         }
 
+        // 缓存字典只在 UI 线程访问；后台线程只负责解码。
+        var pending = new List<(Guid Id, double SourceStart, double SourceDuration)>();
+        foreach (ResolvedRecordingSegment segment in _map.Segments)
+        {
+            if (segment.SourceDuration <= 0.05)
+            {
+                continue;
+            }
+
+            string key = $"{segment.SourceStart:F2}:{segment.SourceDuration:F2}";
+            if (!_thumbnailCache.ContainsKey(key))
+            {
+                pending.Add((segment.Id, segment.SourceStart, segment.SourceDuration));
+            }
+        }
+
         _thumbnailRefreshQueued = true;
-        var segments = _map.Segments
-            .Select(segment => (segment.Id, segment.SourceStart, segment.SourceDuration))
-            .ToList();
+        if (pending.Count == 0)
+        {
+            _thumbnailRefreshQueued = false;
+            return;
+        }
+
         string videoPath = Path.Combine(
             _sessionDirectory,
             _project.Media.Screen.RelativePath);
         _ = Task.Run(() =>
         {
-            try
+            var decoded = new List<(Guid Id, string Key, List<byte[]> Frames)>();
+            foreach ((Guid id, double sourceStart, double sourceDuration) in pending)
             {
-                var decoded = new List<(Guid Id, string Key, List<byte[]> Frames)>();
-                foreach ((Guid id, double sourceStart, double sourceDuration) in segments)
+                List<byte[]> frames = DecodeThumbnails(
+                    videoPath,
+                    id,
+                    sourceStart,
+                    sourceDuration);
+                if (frames.Count > 0)
                 {
-                    string key = $"{sourceStart:F2}:{sourceDuration:F2}";
-                    if (_thumbnailCache.ContainsKey(key) || sourceDuration <= 0.05)
-                    {
-                        continue;
-                    }
-
-                    List<byte[]> frames = DecodeThumbnails(
-                        videoPath,
-                        id,
-                        sourceStart,
-                        sourceDuration);
-                    if (frames.Count > 0)
-                    {
-                        decoded.Add((id, key, frames));
-                    }
+                    decoded.Add((id, $"{sourceStart:F2}:{sourceDuration:F2}", frames));
                 }
+            }
 
-                if (decoded.Count == 0)
-                {
-                    return;
-                }
-
-                _ = DispatcherQueue.TryEnqueue(async () =>
+            // 标志复位放在 UI 回调末尾：解码完成后、位图入缓存前仍有新编辑时，
+            // 下一轮刷新会在本轮回调提交后再启动，避免与缓存写入并发。
+            _ = DispatcherQueue.TryEnqueue(async () =>
+            {
+                try
                 {
                     foreach ((_, string key, List<byte[]> frames) in decoded)
                     {
@@ -2357,12 +2519,12 @@ public sealed partial class EditorWindow : Window
                     }
 
                     PublishThumbnails();
-                });
-            }
-            finally
-            {
-                _thumbnailRefreshQueued = false;
-            }
+                }
+                finally
+                {
+                    _thumbnailRefreshQueued = false;
+                }
+            });
         });
     }
 
@@ -2770,7 +2932,11 @@ public sealed partial class EditorWindow : Window
                 width,
                 height,
                 (int)preview.FrameRate);
-            double seconds = _map?.OutputDuration ?? 0;
+            // 预估时长跟随所选范围（整片 / 播放头所在片段）。
+            double seconds = rangeBox.SelectedIndex == 1
+                && _map?.SegmentAtOutputTime(_playhead) is { } rangedSegment
+                ? rangedSegment.OutputDuration
+                : _map?.OutputDuration ?? 0;
             if (audioOnly)
             {
                 long audioBytes = (long)(192_000 * seconds / 8);
@@ -2786,6 +2952,7 @@ public sealed partial class EditorWindow : Window
         resolutionBox.SelectionChanged += (_, _) => UpdateEstimate();
         frameRateBox.SelectionChanged += (_, _) => UpdateEstimate();
         qualityBox.SelectionChanged += (_, _) => UpdateEstimate();
+        rangeBox.SelectionChanged += (_, _) => UpdateEstimate();
         audioOnlyToggle.Toggled += (_, _) => UpdateEstimate();
         UpdateEstimate();
 
@@ -2802,7 +2969,7 @@ public sealed partial class EditorWindow : Window
 
         try
         {
-            ContentDialogResult choice = await dialog.ShowAsync();
+            ContentDialogResult choice = await ShowDialogGuardedAsync(dialog);
             if (choice != ContentDialogResult.Primary)
             {
                 return null;
@@ -2962,7 +3129,7 @@ public sealed partial class EditorWindow : Window
 
     private void UpdateExportProgress(ExportProgress progress)
     {
-        if (!_exporting)
+        if (!_exporting || Root.XamlRoot is null)
         {
             return;
         }
@@ -2975,7 +3142,7 @@ public sealed partial class EditorWindow : Window
 
     private void UpdateAudioExportProgress(AudioExportProgress progress)
     {
-        if (!_exporting)
+        if (!_exporting || Root.XamlRoot is null)
         {
             return;
         }
@@ -2987,6 +3154,11 @@ public sealed partial class EditorWindow : Window
 
     private void HideExportOverlay()
     {
+        if (Root.XamlRoot is null)
+        {
+            return;
+        }
+
         ExportOverlay.Visibility = Visibility.Collapsed;
         ExportProgressBar.Value = 0;
         CancelExportButton.IsEnabled = true;
@@ -2994,6 +3166,11 @@ public sealed partial class EditorWindow : Window
 
     private async Task ShowAudioExportSuccessAsync(AudioExportResult result)
     {
+        if (Root.XamlRoot is null)
+        {
+            return;
+        }
+
         var dialog = new ContentDialog
         {
             Title = "音频导出完成",
@@ -3009,7 +3186,7 @@ public sealed partial class EditorWindow : Window
 
         try
         {
-            ContentDialogResult choice = await dialog.ShowAsync();
+            ContentDialogResult choice = await ShowDialogGuardedAsync(dialog);
             if (choice == ContentDialogResult.Primary)
             {
                 Process.Start(new ProcessStartInfo(result.OutputPath)
@@ -3035,6 +3212,11 @@ public sealed partial class EditorWindow : Window
 
     private async Task ShowExportSuccessAsync(ExportResult result)
     {
+        if (Root.XamlRoot is null)
+        {
+            return;
+        }
+
         var dialog = new ContentDialog
         {
             Title = "导出完成",
@@ -3056,7 +3238,7 @@ public sealed partial class EditorWindow : Window
 
         try
         {
-            ContentDialogResult choice = await dialog.ShowAsync();
+            ContentDialogResult choice = await ShowDialogGuardedAsync(dialog);
             if (choice == ContentDialogResult.Primary)
             {
                 Process.Start(new ProcessStartInfo(result.OutputPath)
@@ -3082,6 +3264,11 @@ public sealed partial class EditorWindow : Window
 
     private async Task ShowExportErrorAsync(Exception exception)
     {
+        if (Root.XamlRoot is null)
+        {
+            return;
+        }
+
         SetStatus("导出失败");
         var dialog = new ContentDialog
         {
@@ -3092,7 +3279,7 @@ public sealed partial class EditorWindow : Window
             XamlRoot = Root.XamlRoot,
         };
 
-        try { await dialog.ShowAsync(); } catch { }
+        try { await ShowDialogGuardedAsync(dialog); } catch { }
     }
 
     private string CreateExportPath()

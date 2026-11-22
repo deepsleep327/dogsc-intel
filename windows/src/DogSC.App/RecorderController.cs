@@ -7,6 +7,7 @@ namespace DogSC.App;
 public sealed class RecorderController
 {
     private RecordingSession? _session;
+    private Task<RecordingResult?>? _stopTask;
 
     public event Action<RecordingMarker>? MarkerAdded;
 
@@ -19,10 +20,18 @@ public sealed class RecorderController
         RecordingSession session = await Task.Run(() => RecordingSession.Start(options)).ConfigureAwait(false);
         session.MarkerAdded += marker => MarkerAdded?.Invoke(marker);
         _session = session;
+        _stopTask = null;
     }
 
     public async Task<RecordingResult?> StopAsync()
     {
+        // 已有收尾在跑（例如刚点过“结束”又点“退出”）时等待同一次收尾，
+        // 避免进程提前退出截断录制文件。
+        if (_stopTask is { IsCompleted: false } pending)
+        {
+            return await pending.ConfigureAwait(false);
+        }
+
         RecordingSession? session = _session;
         _session = null;
         if (session is null)
@@ -30,7 +39,15 @@ public sealed class RecorderController
             return null;
         }
 
-        return await Task.Run(session.Stop).ConfigureAwait(false);
+        _stopTask = Task.Run(session.Stop);
+        try
+        {
+            return await _stopTask.ConfigureAwait(false);
+        }
+        finally
+        {
+            _stopTask = null;
+        }
     }
 
     public RecordingMarker? AddMarker() => _session?.AddMarker();

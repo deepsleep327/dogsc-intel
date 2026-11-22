@@ -45,6 +45,10 @@ internal static class IslandWindow
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
 
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(IntPtr hObject);
+
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
 
@@ -112,7 +116,11 @@ internal static class IslandWindow
         IntPtr region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
         if (region != IntPtr.Zero)
         {
-            SetWindowRgn(hwnd, region, true);
+            // 只有设置成功后区域才由系统接管；失败路径必须手动释放 GDI 对象。
+            if (SetWindowRgn(hwnd, region, true) == 0)
+            {
+                DeleteObject(region);
+            }
         }
     }
 
