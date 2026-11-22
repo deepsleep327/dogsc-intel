@@ -57,7 +57,12 @@ public sealed record EditorMediaManifest
         EditorMediaReference? microphone = null,
         EditorMediaReference? pointerEvents = null)
     {
-        ArgumentNullException.ThrowIfNull(screen);
+        if (screen is null)
+        {
+            // 与工程加载链上其它格式错误保持同一异常契约。
+            throw new JsonException("工程缺少屏幕媒体引用。");
+        }
+
         Screen = screen;
         SystemAudio = systemAudio;
         Microphone = microphone;

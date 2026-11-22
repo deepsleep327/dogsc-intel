@@ -51,6 +51,12 @@ public static class EditorProjectJson
             throw new JsonException("工程缺少主录屏时长，无法建立时间线。");
         }
 
+        // JSON 路径绕过构造钳制（可空值类型参数无法参与 STJ 绑定），
+        // 在加载入口统一重夹画布与光标，拦截手工编辑的越界值。
+        project = project
+            .WithCanvas(project.Canvas.Normalized())
+            .WithCursor(project.Cursor.Normalized());
+
         TimelineMap map = TimelineMap.Create(
             project.Timeline.SourceSequence,
             project.SourceDuration);

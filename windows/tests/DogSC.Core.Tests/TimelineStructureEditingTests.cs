@@ -116,6 +116,40 @@ public class TimelineStructureEditingTests
     }
 
     [Fact]
+    public void 重排后开头间隙被其他片段占用时拒绝还原()
+    {
+        // A=[0,2] B=[4,6]；把 B 移到最前 → 输出 [B, A]。
+        // 此时开头 0..4 的源间隙被 A 占用，不能整体还原。
+        SourceSequence edited = TimelineMapTests.Sequence((0, 2), (4, 2));
+        Guid second = edited.AuthoredSegments[1].Id;
+        SourceSequence moved = TimelineEditing.MoveSegment(edited, second, 0, 10);
+
+        TimelineEditingException error = Assert.Throws<TimelineEditingException>(
+            () => TimelineEditing.RestoreLeadingGap(moved, Guid.NewGuid(), 10));
+        Assert.Equal(TimelineEditingErrorKind.NoRestorableSourceGap, error.Kind);
+    }
+
+    [Fact]
+    public void 重排后中间间隙被其他片段占用时拒绝还原()
+    {
+        // A=[0,2] B=[4,6]；把 B 移到最前 → 输出 [B, A]。
+        // 输出相邻的 B、A 之间源区间 2..4 被谁都没有占用，可以还原；
+        // 但 A 之前 0..2 被 B 占用 → RestoreGap 语义上无空隙可用，应拒绝而非抛越界异常。
+        SourceSequence edited = TimelineMapTests.Sequence((0, 2), (4, 2));
+        Guid second = edited.AuthoredSegments[1].Id;
+        SourceSequence moved = TimelineEditing.MoveSegment(edited, second, 0, 10);
+
+        TimelineEditingException error = Assert.Throws<TimelineEditingException>(
+            () => TimelineEditing.RestoreGap(
+                moved,
+                moved.AuthoredSegments[0].Id,
+                moved.AuthoredSegments[1].Id,
+                Guid.NewGuid(),
+                10));
+        Assert.Equal(TimelineEditingErrorKind.NoRestorableSourceGap, error.Kind);
+    }
+
+    [Fact]
     public void 还原结尾被剪掉的源素材()
     {
         SourceSequence edited = TimelineMapTests.Sequence((0, 6));

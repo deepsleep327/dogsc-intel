@@ -28,13 +28,16 @@ public sealed record NormalizedRect
 
     public NormalizedRect Constrained()
     {
-        double safeX = Math.Min(Math.Max(X, 0), 1);
-        double safeY = Math.Min(Math.Max(Y, 0), 1);
+        // 先把原点钳到「留出最小尺寸」的范围内，再夹宽高；
+        // 否则 X 接近 1 时宽度的下限 0.02 与上限 1-safeX 会互相矛盾，产生零宽区域。
+        const double minimumSize = 0.02;
+        double safeX = Math.Clamp(X, 0, Math.Max(1 - minimumSize, 0));
+        double safeY = Math.Clamp(Y, 0, Math.Max(1 - minimumSize, 0));
         return new NormalizedRect(
             safeX,
             safeY,
-            Math.Min(Math.Max(Width, 0.02), 1 - safeX),
-            Math.Min(Math.Max(Height, 0.02), 1 - safeY));
+            Math.Clamp(Width, minimumSize, Math.Max(1 - safeX, minimumSize)),
+            Math.Clamp(Height, minimumSize, Math.Max(1 - safeY, minimumSize)));
     }
 }
 

@@ -66,6 +66,11 @@ public sealed class PointerEventKindJsonConverter : JsonConverter<PointerEventKi
 {
     public override PointerEventKind Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw new JsonException("指针事件类型需要字符串形式。");
+        }
+
         string? rawValue = reader.GetString();
         if (!PointerEventKindValues.TryParse(rawValue, out PointerEventKind kind))
         {
@@ -125,6 +130,11 @@ public sealed class PointerModifierJsonConverter : JsonConverter<PointerModifier
 {
     public override PointerModifier Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw new JsonException("修饰键需要字符串形式。");
+        }
+
         string? rawValue = reader.GetString();
         if (!PointerModifierValues.TryParse(rawValue, out PointerModifier modifier))
         {

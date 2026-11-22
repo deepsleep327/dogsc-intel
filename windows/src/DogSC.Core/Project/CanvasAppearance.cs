@@ -26,7 +26,11 @@ public sealed record CanvasAppearance
     {
     }
 
-    /// <summary>代码侧构造入口；JSON 反序列化走无参构造与属性绑定。</summary>
+    /// <summary>
+    /// 代码侧构造入口（带全套钳制）。JSON 反序列化走无参构造与属性绑定
+    /// （可空值类型构造参数无法参与 STJ 绑定），工程加载后经
+    /// <see cref="Normalized"/> 统一重夹。
+    /// </summary>
     public CanvasAppearance(
         CanvasAspectRatio ratio = CanvasAspectRatio.Adaptive,
         double? customRatio = null,
@@ -98,6 +102,17 @@ public sealed record CanvasAppearance
         && CornerRadiusFraction <= 0
         && BorderWidthFraction <= 0
         && ShadowStrength <= 0;
+
+    /// <summary>返回经过全套钳制的副本；工程加载入口用它拦截手改的越界值。</summary>
+    public CanvasAppearance Normalized() => new(
+        Ratio,
+        CustomRatio,
+        PaddingFraction,
+        Background,
+        CornerRadiusFraction,
+        BorderWidthFraction,
+        BorderColor,
+        ShadowStrength);
 
     /// <summary>画布宽高比；Adaptive 时返回源画面比例。</summary>
     public double ResolveRatio(int sourceWidth, int sourceHeight)

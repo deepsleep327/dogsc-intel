@@ -33,7 +33,10 @@ public sealed record CursorAppearance
     {
     }
 
-    /// <summary>代码侧构造入口；JSON 反序列化走无参构造与属性绑定。</summary>
+    /// <summary>
+    /// 代码侧构造入口（带全套钳制）。JSON 反序列化走无参构造与属性绑定，
+    /// 工程加载后经 <see cref="Normalized"/> 统一重夹。
+    /// </summary>
     public CursorAppearance(
         double sizeScale = 1,
         bool hideWhenIdle = false,
@@ -95,4 +98,14 @@ public sealed record CursorAppearance
     /// <summary>点击反馈的大小倍率。</summary>
     [JsonPropertyName("clickSizeScale")]
     public double ClickSizeScale { get; init; } = 1;
+
+    /// <summary>返回经过全套钳制的副本；工程加载入口用它拦截手改的越界值。</summary>
+    public CursorAppearance Normalized() => new(
+        SizeScale,
+        HideWhenIdle,
+        IdleDelay,
+        TimeOffsetSeconds,
+        ClickColor,
+        ClickOpacity,
+        ClickSizeScale);
 }

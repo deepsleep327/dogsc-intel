@@ -157,7 +157,11 @@ public static class AutoZoomPlanner
             earliestNextStart = end;
         }
 
-        result = ExtendHoldsThroughPointerActivity(clicks, events, result, gap);
+        result = ExtendHoldsThroughPointerActivity(
+            clicks,
+            events,
+            result,
+            ActivityIdleGap);
         return ClampToDuration(result, sourceDuration);
     }
 
@@ -350,7 +354,18 @@ public static class AutoZoomPlanner
             double duration = Math.Min(clip.EndTime, sourceDuration) - clip.StartTime;
             if (duration > MinimumClipDuration)
             {
-                result.Add(clip with { Duration = duration });
+                // 裁短的同时同步裁剪关键帧：越界的关键帧会让 ZoomTrack.Create
+                // 直接抛 InvalidClip，公开 API 不能返回违反不变量的片段。
+                IReadOnlyList<ZoomKeyframe>? keyframes = clip.Keyframes;
+                if (keyframes is { Count: > 0 })
+                {
+                    List<ZoomKeyframe> kept = keyframes
+                        .Where(keyframe => keyframe.Time <= duration)
+                        .ToList();
+                    keyframes = kept.Count > 0 ? kept : null;
+                }
+
+                result.Add(clip with { Duration = duration, Keyframes = keyframes });
             }
         }
 

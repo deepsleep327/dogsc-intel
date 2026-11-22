@@ -56,7 +56,10 @@ public sealed class PointerTrack
         ArgumentNullException.ThrowIfNull(sourceEvents);
 
         List<PointerEventRecord> ordered = sourceEvents
-            .Where(item => double.IsFinite(item.Time) && item.Time >= 0)
+            .Where(item => double.IsFinite(item.Time)
+                && item.Time >= 0
+                && double.IsFinite(item.Location.X)
+                && double.IsFinite(item.Location.Y))
             .OrderBy(item => item.Time)
             .ToList();
 
@@ -150,7 +153,12 @@ public sealed class PointerTrack
         double queryTime = outputTime;
         if (timeOffset != 0 && double.IsFinite(timeOffset))
         {
-            queryTime = Math.Clamp(outputTime + timeOffset, 0, TrackEnd);
+            // 提前的光标在时间线末端不再越出半开区间（那会让光标凭空消失），
+            // 收回到最后一个有效时刻，停在最后位置。
+            queryTime = Math.Clamp(
+                outputTime + timeOffset,
+                0,
+                Math.Max(TrackEnd - TimelineMap.Epsilon, 0));
         }
 
         int index = SegmentIndex(queryTime);

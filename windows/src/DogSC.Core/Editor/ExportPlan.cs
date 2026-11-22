@@ -51,10 +51,17 @@ public sealed class ExportPlan
         rangeEnd = Math.Min(rangeEnd, map.OutputDuration);
         RangeStart = rangeStart;
         RangeEnd = rangeEnd;
+        // 首帧取「起点所在帧」（向下取整）：亚帧选区也要包含正处于区间起点的画面。
+        FirstFrame = Math.Max(0, (int)Math.Floor(rangeStart * frameRate));
+        int lastFrame = Math.Max(
+            (int)Math.Ceiling(map.OutputDuration * frameRate - Epsilon) - 1,
+            0);
+        if (FirstFrame > lastFrame)
+        {
+            FirstFrame = lastFrame;
+        }
+
         // 向上取整，避免最后一个不足一帧的片段被丢掉。
-        FirstFrame = Math.Max(
-            0,
-            (int)Math.Ceiling(rangeStart * frameRate - Epsilon));
         TotalFrames = Math.Max(
             1,
             (int)Math.Ceiling(rangeEnd * frameRate - Epsilon) - FirstFrame);

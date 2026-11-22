@@ -84,6 +84,11 @@ public sealed class HexColorJsonConverter : JsonConverter<HexColor>
 {
     public override HexColor Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw new JsonException("颜色需要 #RRGGBB 字符串形式。");
+        }
+
         string? text = reader.GetString();
         if (!HexColor.TryParse(text, out HexColor color))
         {

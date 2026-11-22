@@ -69,6 +69,11 @@ public sealed class CanvasAspectRatioJsonConverter : JsonConverter<CanvasAspectR
 {
     public override CanvasAspectRatio Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw new JsonException("画布比例需要字符串形式。");
+        }
+
         string? rawValue = reader.GetString();
         if (!CanvasAspectRatioValues.TryParse(rawValue, out CanvasAspectRatio ratio))
         {

@@ -24,6 +24,11 @@ public sealed class ZoomEasingConverter : JsonConverter<ZoomEasing>
         Type typeToConvert,
         JsonSerializerOptions options)
     {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw new JsonException("缩放缓动需要字符串形式。");
+        }
+
         return reader.GetString() switch
         {
             "linear" => ZoomEasing.Linear,
@@ -161,6 +166,59 @@ public sealed record ZoomClip
 
     [JsonIgnore]
     public bool HasKeyframes => Keyframes is { Count: > 0 };
+
+    /// <summary>
+    /// 按值比较两条缩放片段集合。record 生成的相等对 Keyframes 列表退化为
+    /// 引用比较，内容相同但重建过列表的片段会被判为不等，撤销栈因此堆积
+    /// 等价快照；需要语义相等时使用本方法。
+    /// </summary>
+    public static bool DeepEquals(
+        IReadOnlyList<ZoomClip>? left,
+        IReadOnlyList<ZoomClip>? right)
+    {
+        if (left is null || right is null)
+        {
+            return left is null && right is null;
+        }
+
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < left.Count; index++)
+        {
+            ZoomClip a = left[index];
+            ZoomClip b = right[index];
+            if (a.Id != b.Id
+                || a.StartTime != b.StartTime
+                || a.Duration != b.Duration
+                || a.Scale != b.Scale
+                || a.FocusX != b.FocusX
+                || a.FocusY != b.FocusY
+                || a.Easing != b.Easing)
+            {
+                return false;
+            }
+
+            IReadOnlyList<ZoomKeyframe> aKeyframes = a.Keyframes ?? [];
+            IReadOnlyList<ZoomKeyframe> bKeyframes = b.Keyframes ?? [];
+            if (aKeyframes.Count != bKeyframes.Count)
+            {
+                return false;
+            }
+
+            for (int keyframe = 0; keyframe < aKeyframes.Count; keyframe++)
+            {
+                if (aKeyframes[keyframe] != bKeyframes[keyframe])
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
 }
 
 public readonly record struct ZoomState(double Scale, NormalizedPoint Focus)

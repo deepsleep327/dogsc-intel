@@ -126,4 +126,26 @@ public class ExportPlanTests
         Assert.Equal(whole.FirstFrame, range.FirstFrame);
         Assert.Equal(whole.EncodedDuration, range.EncodedDuration, precision: 9);
     }
+
+    [Fact]
+    public void 亚帧选区包含起点所在帧()
+    {
+        var map = TimelineMap.Create(SourceSequence.CreateFullRecording(), 10);
+        var plan = new ExportPlan(map, 30, 9.99, 10);
+
+        Assert.Equal(299, plan.FirstFrame);
+        Assert.Equal(1, plan.TotalFrames);
+        ExportFrame frame = Assert.IsType<ExportFrame>(plan.FrameAt(0));
+        Assert.Equal(299 / 30.0, frame.OutputTime, precision: 6);
+    }
+
+    [Fact]
+    public void 帧对齐起点从该帧开始()
+    {
+        var map = TimelineMap.Create(SourceSequence.CreateFullRecording(), 10);
+        var plan = new ExportPlan(map, 60, 2, 4);
+
+        Assert.Equal(120, plan.FirstFrame);
+        Assert.Equal(120, plan.TotalFrames);
+    }
 }

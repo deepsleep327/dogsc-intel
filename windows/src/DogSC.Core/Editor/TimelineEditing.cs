@@ -328,6 +328,18 @@ public static class TimelineEditing
                 previousSegmentId);
         }
 
+        // 重排后输出相邻的两段在源素材上可能隔着第三个片段，此时间隙已被占用。
+        if (map.Segments.Any(segment => segment.Id != previous.Id
+            && segment.Id != next.Id
+            && segment.SourceStart < next.SourceStart - TimelineMap.Epsilon
+            && segment.SourceEnd > previous.SourceEnd + TimelineMap.Epsilon))
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.NoRestorableSourceGap,
+                "这段源素材间隙已被其他片段占用，无法还原。",
+                previousSegmentId);
+        }
+
         if (map.Segments.Any(segment => segment.Id == restoredSegmentId))
         {
             throw new TimelineEditingException(
@@ -362,6 +374,16 @@ public static class TimelineEditing
                 first.Id);
         }
 
+        // 重排后开头间隙可能与其他片段的源区间重叠。
+        if (map.Segments.Any(segment =>
+                segment.Id != first.Id && segment.SourceStart < first.SourceStart))
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.NoRestorableSourceGap,
+                "开头的源素材间隙已被其他片段占用，无法还原。",
+                first.Id);
+        }
+
         if (map.Segments.Any(segment => segment.Id == restoredSegmentId))
         {
             throw new TimelineEditingException(
@@ -391,6 +413,16 @@ public static class TimelineEditing
             throw new TimelineEditingException(
                 TimelineEditingErrorKind.NoRestorableSourceGap,
                 "时间线结尾没有可还原的源素材。",
+                last.Id);
+        }
+
+        // 重排后结尾间隙可能与其他片段的源区间重叠。
+        if (map.Segments.Any(segment =>
+                segment.Id != last.Id && segment.SourceEnd > last.SourceEnd))
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.NoRestorableSourceGap,
+                "结尾的源素材间隙已被其他片段占用，无法还原。",
                 last.Id);
         }
 

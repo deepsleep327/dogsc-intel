@@ -45,7 +45,10 @@ public static class CanvasLayoutSolver
         int baseH = Math.Max(Even(baseHeight), 2);
         double sourceRatio = Math.Max(sourceWidth, 1) / (double)Math.Max(sourceHeight, 1);
         int presetShortEdge = Math.Min(baseW, baseH);
-        double padding = Math.Clamp(appearance.PaddingFraction, 0, 1) * presetShortEdge;
+        double padding = Math.Clamp(
+            appearance.PaddingFraction,
+            0,
+            CanvasAppearance.MaximumPaddingFraction) * presetShortEdge;
 
         int canvasWidth;
         int canvasHeight;

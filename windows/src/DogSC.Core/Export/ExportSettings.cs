@@ -19,6 +19,11 @@ public sealed class ExportQualityConverter : JsonConverter<ExportQuality>
         Type typeToConvert,
         JsonSerializerOptions options)
     {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            throw new JsonException("导出质量需要字符串形式。");
+        }
+
         return reader.GetString() switch
         {
             "compact" => ExportQuality.Compact,

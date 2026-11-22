@@ -22,7 +22,7 @@ public sealed class EditorState : IEquatable<EditorState>
     {
         return other is not null
             && Sequence.Equals(other.Sequence)
-            && ZoomClips.SequenceEqual(other.ZoomClips);
+            && ZoomClip.DeepEquals(ZoomClips, other.ZoomClips);
     }
 
     public override bool Equals(object? obj) => Equals(obj as EditorState);

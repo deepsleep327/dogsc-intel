@@ -169,6 +169,10 @@ public class AutoZoomPlannerTests
 
         ZoomClip clip = Assert.Single(clips);
         Assert.Equal(10, clip.EndTime, precision: 6);
+        // 裁短后关键帧同步收进片段内，满足 ZoomTrack.Create 的不变量。
+        Assert.NotNull(clip.Keyframes);
+        Assert.All(clip.Keyframes!, keyframe => Assert.True(keyframe.Time <= clip.Duration));
+        _ = ZoomTrack.Create([clip], clip.EndTime);
     }
 
     [Fact]
