@@ -1,0 +1,690 @@
+using System.Diagnostics;
+using DogSC.Capture.Graphics;
+using DogSC.Capture.Recording;
+using DogSC.Core.Export;
+using DogSC.Core.Project;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.Graphics;
+
+namespace DogSC.App;
+
+/// <summary>
+/// 录制浮岛。待机、录制、完成三种形态共用同一窗口，切换时保持窗口中心并按内容收缩。
+/// </summary>
+public sealed partial class MainWindow : Window
+{
+    private const int IdleWidth = 374;
+    private const int IdleHeight = 56;
+    private const int RecordingWidth = 248;
+    private const int RecordingHeight = 48;
+    private const int CompletionWidth = 448;
+    private const int CompletionHeight = 56;
+    private const int SettingsWidth = 420;
+    private const int SettingsHeight = 548;
+
+    private readonly RecorderController _controller = new();
+    private readonly DispatcherTimer _timer = new();
+    private readonly DispatcherTimer _positionSaveTimer = new();
+    private readonly List<RecordingMarker> _markers = [];
+    private readonly HashSet<Guid> _markerIds = [];
+
+    private List<DisplayTarget> _displays = [];
+    private List<WindowTarget> _windows = [];
+    private RecordingResult? _lastResult;
+    private NormalizedRect? _area;
+    private uint? _areaDisplayId;
+    private CaptureSource _mode = CaptureSource.Display;
+    private Storyboard? _dotStoryboard;
+    private EditorWindow? _editorWindow;
+    private bool _busy;
+    private bool _dragging;
+    private PointInt32 _dragCursor;
+    private PointInt32 _dragWindow;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        IslandWindow.Configure(this);
+
+        _controller.MarkerAdded += OnMarkerAdded;
+        _timer.Interval = TimeSpan.FromMilliseconds(250);
+        _timer.Tick += (_, _) => UpdateElapsed();
+        _positionSaveTimer.Interval = TimeSpan.FromMilliseconds(500);
+        _positionSaveTimer.Tick += (_, _) =>
+        {
+            _positionSaveTimer.Stop();
+            IslandWindow.SaveCenter(this);
+        };
+        AppWindow.Changed += (_, args) =>
+        {
+            if (args.DidPositionChange)
+            {
+                _positionSaveTimer.Stop();
+                _positionSaveTimer.Start();
+            }
+        };
+        AppWindow.Closing += (_, _) => IslandWindow.SaveCenter(this);
+
+        SetMode(CaptureSource.Display);
+        UpdateAudioIcons();
+        PointInt32? savedCenter = IslandWindow.LoadSavedCenter();
+        IslandWindow.SetIslandSize(
+            this,
+            IdleWidth,
+            IdleHeight,
+            28,
+            centerOnWorkArea: savedCenter is null,
+            savedCenter: savedCenter);
+
+        Closed += (_, _) =>
+        {
+            IslandWindow.SaveCenter(this);
+            if (_controller.IsRecording)
+            {
+                try { _controller.StopAsync().GetAwaiter().GetResult(); } catch { }
+            }
+        };
+    }
+
+    private void SetMode(CaptureSource mode)
+    {
+        _mode = mode;
+        ModeLabel.Text = mode switch
+        {
+            CaptureSource.Window => "窗口",
+            CaptureSource.Area => "区域",
+            _ => "显示器",
+        };
+        DisplayGlyphPath.Visibility = mode == CaptureSource.Display ? Visibility.Visible : Visibility.Collapsed;
+        WindowGlyphPath.Visibility = mode == CaptureSource.Window ? Visibility.Visible : Visibility.Collapsed;
+        AreaGlyphPath.Visibility = mode == CaptureSource.Area ? Visibility.Visible : Visibility.Collapsed;
+        RefreshTargets();
+    }
+
+    private void ModeClick(object sender, RoutedEventArgs e)
+    {
+        CaptureSource next = _mode switch
+        {
+            CaptureSource.Display => CaptureSource.Window,
+            CaptureSource.Window => CaptureSource.Area,
+            _ => CaptureSource.Display,
+        };
+        SetMode(next);
+
+        if (_mode == CaptureSource.Area && _area is null && !_controller.IsRecording)
+        {
+            ShowSettingsState();
+        }
+    }
+
+    private void RefreshTargets()
+    {
+        int previousIndex = TargetList?.SelectedIndex ?? -1;
+        _displays = CaptureTargetCatalog.GetDisplays().ToList();
+
+        List<string> labels;
+        int count;
+        if (_mode == CaptureSource.Window)
+        {
+            _windows = CaptureTargetCatalog.GetWindows().ToList();
+            labels = _windows
+                .Select(window => $"{window.ProcessName} · {Truncate(window.Title, 40)}")
+                .ToList();
+            count = _windows.Count;
+        }
+        else
+        {
+            labels = _displays.Select(display => display.DisplayName).ToList();
+            count = _displays.Count;
+        }
+
+        if (TargetList is not null)
+        {
+            TargetList.ItemsSource = labels;
+            if (count > 0)
+            {
+                int index = Math.Clamp(previousIndex, 0, count - 1);
+                if (_mode == CaptureSource.Area && _areaDisplayId is { } displayId)
+                {
+                    int match = _displays.FindIndex(display => display.Id == displayId);
+                    if (match >= 0)
+                    {
+                        index = match;
+                    }
+                }
+
+                TargetList.SelectedIndex = index;
+            }
+        }
+
+        UpdateAreaText();
+    }
+
+    private void RefreshTargetsClick(object sender, RoutedEventArgs e) => RefreshTargets();
+
+    private void SettingsClick(object sender, RoutedEventArgs e) => ShowSettingsState();
+
+    private void CloseSettingsClick(object sender, RoutedEventArgs e) => ShowIdleState();
+
+    private void ShowSettingsState()
+    {
+        if (_controller.IsRecording)
+        {
+            return;
+        }
+
+        IdleIsland.Visibility = Visibility.Collapsed;
+        RecordingIsland.Visibility = Visibility.Collapsed;
+        CompletionIsland.Visibility = Visibility.Collapsed;
+        SettingsIsland.Visibility = Visibility.Visible;
+        RefreshTargets();
+        SaveLocationText.Text = $"保存到 {ResolveRecordingsRoot()}";
+        UpdateAudioIcons();
+        UpdateAreaText();
+        IslandWindow.SetIslandSize(this, SettingsWidth, SettingsHeight, 28);
+    }
+
+    private async void SelectAreaClick(object sender, RoutedEventArgs e)
+    {
+        DisplayTarget? display = null;
+        if (_mode == CaptureSource.Window)
+        {
+            display = _displays.FirstOrDefault(candidate => candidate.IsPrimary) ?? _displays.FirstOrDefault();
+        }
+        else if (TargetList.SelectedIndex >= 0 && TargetList.SelectedIndex < _displays.Count)
+        {
+            display = _displays[TargetList.SelectedIndex];
+        }
+
+        if (display is null)
+        {
+            await ShowErrorAsync("无法选择区域", "没有找到可用的显示器。");
+            return;
+        }
+
+        SettingsIsland.Visibility = Visibility.Collapsed;
+        var selector = new AreaSelectionWindow(display.Bounds, display.DisplayName);
+        NormalizedRect? area = await selector.PickAsync();
+        SettingsIsland.Visibility = Visibility.Visible;
+
+        if (area is null)
+        {
+            return;
+        }
+
+        _area = area;
+        _areaDisplayId = display.Id;
+        SetMode(CaptureSource.Area);
+        UpdateAreaText();
+    }
+
+    private void UpdateAreaText()
+    {
+        if (AreaText is null)
+        {
+            return;
+        }
+
+        AreaText.Text = _area is null
+            ? "尚未选择区域"
+            : $"区域宽 {_area.Width * 100:F0}% · 高 {_area.Height * 100:F0}%";
+    }
+
+    private void MicClick(object sender, RoutedEventArgs e)
+    {
+        MicrophoneToggle.IsOn = !MicrophoneToggle.IsOn;
+        UpdateAudioIcons();
+    }
+
+    private void SystemAudioClick(object sender, RoutedEventArgs e)
+    {
+        SystemAudioToggle.IsOn = !SystemAudioToggle.IsOn;
+        UpdateAudioIcons();
+    }
+
+    private void AudioToggleChanged(object sender, RoutedEventArgs e) => UpdateAudioIcons();
+
+    private void UpdateAudioIcons()
+    {
+        if (MicrophoneToggle is null
+            || SystemAudioToggle is null
+            || MicIcon is null
+            || MicSlash is null
+            || SystemAudioIcon is null)
+        {
+            return;
+        }
+
+        bool microphone = MicrophoneToggle.IsOn;
+        MicIcon.Opacity = microphone ? 0.95 : 0.35;
+        MicSlash.Visibility = microphone ? Visibility.Collapsed : Visibility.Visible;
+
+        bool systemAudio = SystemAudioToggle.IsOn;
+        SystemAudioIcon.Glyph = systemAudio ? "\uE767" : "\uE74F";
+        SystemAudioIcon.Opacity = systemAudio ? 0.95 : 0.4;
+    }
+
+    private async void RecordClick(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (!TryBuildPlan(out RecordingTarget? target, out CaptureConfiguration? capture, out string? error))
+        {
+            await ShowErrorAsync("无法开始录制", error ?? "录制设置不完整。");
+            return;
+        }
+
+        bool systemAudio = SystemAudioToggle.IsOn;
+        bool microphone = MicrophoneToggle.IsOn;
+        int frameRate = FrameRate30.IsChecked == true ? 30 : 60;
+        string title = $"DogSC {DateTime.Now:yyyy-MM-dd HH-mm-ss}";
+        var options = new RecordingOptions(
+            target!,
+            Path.Combine(ResolveRecordingsRoot(), title),
+            capture!,
+            RecordSystemAudio: systemAudio,
+            RecordMicrophone: microphone,
+            FrameRate: frameRate);
+
+        _busy = true;
+        RecordButton.IsEnabled = false;
+
+        try
+        {
+            await _controller.StartAsync(options);
+            _markers.Clear();
+            _markerIds.Clear();
+            UpdateMarkerBadge();
+            ShowRecordingState();
+        }
+        catch (Exception exception)
+        {
+            await ShowErrorAsync("启动失败", exception.Message);
+        }
+        finally
+        {
+            _busy = false;
+            RecordButton.IsEnabled = true;
+        }
+    }
+
+    private bool TryBuildPlan(
+        out RecordingTarget? target,
+        out CaptureConfiguration? capture,
+        out string? error)
+    {
+        target = null;
+        capture = null;
+        error = null;
+
+        int frameRate = FrameRate30.IsChecked == true ? 30 : 60;
+        OutputFrameRate rate = frameRate == 30 ? OutputFrameRate.Fps30 : OutputFrameRate.Fps60;
+        bool systemAudio = SystemAudioToggle.IsOn;
+        bool microphone = MicrophoneToggle.IsOn;
+
+        if (_mode == CaptureSource.Window)
+        {
+            int index = TargetList.SelectedIndex;
+            if (index < 0 || index >= _windows.Count)
+            {
+                error = "请选择一个可录制的窗口。";
+                return false;
+            }
+
+            WindowTarget window = _windows[index];
+            target = new RecordingTarget(
+                RecordingTargetKind.Window,
+                window.Id,
+                window.Title,
+                window.Handle,
+                window.Bounds);
+            capture = new CaptureConfiguration(
+                source: CaptureSource.Window,
+                windowID: window.Id,
+                windowName: window.Title,
+                selectedApplicationName: window.ProcessName,
+                captureFrameRate: rate,
+                captureCodec: CaptureCodec.H264,
+                recordsSystemAudio: systemAudio,
+                recordsMicrophone: microphone,
+                microphoneDeviceID: microphone ? "default" : null,
+                microphoneDeviceName: microphone ? "默认麦克风" : null);
+            return true;
+        }
+
+        int displayIndex = TargetList.SelectedIndex;
+        if (displayIndex < 0 || displayIndex >= _displays.Count)
+        {
+            error = "请选择一台显示器。";
+            return false;
+        }
+
+        DisplayTarget display = _displays[displayIndex];
+        if (_mode == CaptureSource.Area)
+        {
+            if (_area is null)
+            {
+                error = "请先在设置中选择区域。";
+                return false;
+            }
+
+            target = new RecordingTarget(
+                RecordingTargetKind.Area,
+                display.Id,
+                $"{display.DisplayName} · 区域",
+                display.Handle,
+                display.Bounds,
+                _area);
+            capture = new CaptureConfiguration(
+                source: CaptureSource.Area,
+                displayID: display.Id,
+                displayName: display.DisplayName,
+                area: _area,
+                captureFrameRate: rate,
+                captureCodec: CaptureCodec.H264,
+                recordsSystemAudio: systemAudio,
+                recordsMicrophone: microphone,
+                microphoneDeviceID: microphone ? "default" : null,
+                microphoneDeviceName: microphone ? "默认麦克风" : null);
+            return true;
+        }
+
+        target = new RecordingTarget(
+            RecordingTargetKind.Display,
+            display.Id,
+            display.DisplayName,
+            display.Handle,
+            display.Bounds);
+        capture = new CaptureConfiguration(
+            source: CaptureSource.Display,
+            displayID: display.Id,
+            displayName: display.DisplayName,
+            captureFrameRate: rate,
+            captureCodec: CaptureCodec.H264,
+            recordsSystemAudio: systemAudio,
+            recordsMicrophone: microphone,
+            microphoneDeviceID: microphone ? "default" : null,
+            microphoneDeviceName: microphone ? "默认麦克风" : null);
+        return true;
+    }
+
+    private void ShowRecordingState()
+    {
+        IdleIsland.Visibility = Visibility.Collapsed;
+        SettingsIsland.Visibility = Visibility.Collapsed;
+        CompletionIsland.Visibility = Visibility.Collapsed;
+        RecordingIsland.Visibility = Visibility.Visible;
+        IslandWindow.SetIslandSize(this, RecordingWidth, RecordingHeight, 24);
+        _timer.Start();
+        UpdateElapsed();
+        StartDotAnimation();
+    }
+
+    private void ShowCompletionState(RecordingResult result)
+    {
+        RecordingIsland.Visibility = Visibility.Collapsed;
+        IdleIsland.Visibility = Visibility.Collapsed;
+        SettingsIsland.Visibility = Visibility.Collapsed;
+        CompletionIsland.Visibility = Visibility.Visible;
+        SavedText.Text = $"已保存 {FormatElapsed(result.Manifest.Duration)} · {result.VideoFrameCount} 帧";
+        OpenFolderButton.IsEnabled = true;
+        EditRecordingButton.IsEnabled = true;
+        IslandWindow.SetIslandSize(this, CompletionWidth, CompletionHeight, 28);
+    }
+
+    private void ShowIdleState()
+    {
+        RecordingIsland.Visibility = Visibility.Collapsed;
+        CompletionIsland.Visibility = Visibility.Collapsed;
+        SettingsIsland.Visibility = Visibility.Collapsed;
+        IdleIsland.Visibility = Visibility.Visible;
+        _timer.Stop();
+        StopDotAnimation();
+        IslandWindow.SetIslandSize(this, IdleWidth, IdleHeight, 28);
+    }
+
+    private async void StopClick(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        StopButton.IsEnabled = false;
+        _timer.Stop();
+        StopDotAnimation();
+
+        try
+        {
+            RecordingResult? result = await _controller.StopAsync();
+            if (result is null)
+            {
+                ShowIdleState();
+                return;
+            }
+
+            _lastResult = result;
+            ShowCompletionState(result);
+        }
+        catch (Exception exception)
+        {
+            ShowIdleState();
+            await ShowErrorAsync("保存失败", exception.Message);
+        }
+        finally
+        {
+            _busy = false;
+            StopButton.IsEnabled = true;
+        }
+    }
+
+    private void MarkerClick(object sender, RoutedEventArgs e)
+    {
+        RecordingMarker? marker = _controller.AddMarker();
+        if (marker is not null)
+        {
+            AddMarkerToList(marker);
+        }
+    }
+
+    private void OnMarkerAdded(RecordingMarker marker)
+    {
+        DispatcherQueue.TryEnqueue(() => AddMarkerToList(marker));
+    }
+
+    private void AddMarkerToList(RecordingMarker marker)
+    {
+        if (!_markerIds.Add(marker.Id))
+        {
+            return;
+        }
+
+        _markers.Add(marker);
+        UpdateMarkerBadge();
+    }
+
+    private void UpdateMarkerBadge()
+    {
+        MarkerCount.Text = _markers.Count.ToString();
+        MarkerBadge.Visibility = _markers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void DismissCompletionClick(object sender, RoutedEventArgs e) => ShowIdleState();
+
+    private void OpenFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (_lastResult is null)
+        {
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{_lastResult.PackageDirectory}\"")
+        {
+            UseShellExecute = true,
+        });
+    }
+
+    private void EditRecordingClick(object sender, RoutedEventArgs e)
+    {
+        if (_lastResult is null)
+        {
+            return;
+        }
+
+        if (_editorWindow is not null)
+        {
+            _editorWindow.Activate();
+            return;
+        }
+
+        var editor = new EditorWindow(_lastResult.PackageDirectory);
+        editor.Closed += (_, _) => _editorWindow = null;
+        _editorWindow = editor;
+        editor.Activate();
+    }
+
+    private async void ExitClick(object sender, RoutedEventArgs e)
+    {
+        if (_controller.IsRecording)
+        {
+            try { await _controller.StopAsync(); } catch { }
+        }
+
+        Close();
+    }
+
+    private void GripPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not UIElement element)
+        {
+            return;
+        }
+
+        _dragging = true;
+        _dragCursor = IslandWindow.GetCursorPosition();
+        _dragWindow = AppWindow.Position;
+        element.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void GripMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_dragging)
+        {
+            return;
+        }
+
+        PointInt32 cursor = IslandWindow.GetCursorPosition();
+        IslandWindow.MoveTo(
+            this,
+            _dragWindow.X + (cursor.X - _dragCursor.X),
+            _dragWindow.Y + (cursor.Y - _dragCursor.Y));
+        e.Handled = true;
+    }
+
+    private void GripReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_dragging)
+        {
+            return;
+        }
+
+        _dragging = false;
+        if (sender is UIElement element)
+        {
+            element.ReleasePointerCapture(e.Pointer);
+        }
+
+        IslandWindow.ClampToWorkArea(this);
+        IslandWindow.SaveCenter(this);
+        e.Handled = true;
+    }
+
+    private void GripCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _dragging = false;
+    }
+
+    private void UpdateElapsed()
+    {
+        ElapsedText.Text = FormatElapsed(_controller.ElapsedSeconds);
+    }
+
+    private void StartDotAnimation()
+    {
+        var animation = new DoubleAnimation
+        {
+            From = 1,
+            To = 0.32,
+            Duration = new Duration(TimeSpan.FromSeconds(0.9)),
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EnableDependentAnimation = true,
+        };
+        Storyboard.SetTarget(animation, RecordingDot);
+        Storyboard.SetTargetProperty(animation, "Opacity");
+        _dotStoryboard = new Storyboard();
+        _dotStoryboard.Children.Add(animation);
+        _dotStoryboard.Begin();
+    }
+
+    private void StopDotAnimation()
+    {
+        _dotStoryboard?.Stop();
+        _dotStoryboard = null;
+        RecordingDot.Opacity = 1;
+    }
+
+    private async Task ShowErrorAsync(string title, string message)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            CloseButtonText = "知道了",
+            XamlRoot = IslandRoot.XamlRoot,
+        };
+
+        try { await dialog.ShowAsync(); } catch { }
+    }
+
+    private static string ResolveRecordingsRoot()
+    {
+        string? overrideDirectory = Environment.GetEnvironmentVariable("DOGSC_RECORDINGS_DIR");
+        if (!string.IsNullOrWhiteSpace(overrideDirectory))
+        {
+            return overrideDirectory;
+        }
+
+        string videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        if (string.IsNullOrWhiteSpace(videos))
+        {
+            videos = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        }
+
+        return Path.Combine(videos, "DogSC");
+    }
+
+    private static string FormatElapsed(double seconds)
+    {
+        var elapsed = TimeSpan.FromSeconds(Math.Max(seconds, 0));
+        if (elapsed.TotalHours >= 1)
+        {
+            return $"{(int)elapsed.TotalHours}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+        }
+
+        return $"{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+    }
+
+    private static string Truncate(string value, int length)
+    {
+        return value.Length <= length ? value : value[..length] + "…";
+    }
+}

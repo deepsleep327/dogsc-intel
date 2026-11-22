@@ -1,0 +1,1397 @@
+using DogSC.Core.Editor;
+using DogSC.Core.Media;
+using DogSC.Core.Project;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
+using Windows.System;
+using Windows.UI;
+
+namespace DogSC.App;
+
+/// <summary>
+/// 多轨时间线：标尺、主录屏片段、系统声音、麦克风与标记。
+/// 控件只负责绘制和手势识别，所有编辑决策通过事件交回窗口提交。
+/// </summary>
+public sealed partial class EditorTimelineControl : UserControl
+{
+    private const double RulerHeight = 26;
+    private const double ScreenHeight = 64;
+    private const double AudioHeight = 40;
+    private const double ZoomHeight = 30;
+    private const double PointerHeight = 30;
+    private const double MarkerHeight = 28;
+    private const double ScreenTop = RulerHeight;
+    private const double SystemAudioTop = ScreenTop + ScreenHeight;
+    private const double MicrophoneTop = SystemAudioTop + AudioHeight;
+    private const double ZoomTop = MicrophoneTop + AudioHeight;
+    private const double PointerTop = ZoomTop + ZoomHeight;
+    private const double MarkerTop = PointerTop + PointerHeight;
+    private const double TotalHeight = MarkerTop + MarkerHeight;
+    private const double MinimumPps = 8;
+    private const double MaximumPps = 1200;
+    private const double TrimHandleWidth = 9;
+    private const double ZoomKeyframeSnap = 0.12;
+    private const double ZoomKeyframeHitRadius = 7;
+
+    private static readonly double[] TickSteps =
+        [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
+
+    private TimelineMap? _map;
+    private IReadOnlyList<TimelineMediaSlice> _systemAudio = [];
+    private IReadOnlyList<TimelineMediaSlice> _microphone = [];
+    private IReadOnlyList<RecordingMarker> _markers = [];
+    private IReadOnlyList<ZoomClip> _zoomClips = [];
+    private Guid? _selectedZoomId;
+    private PointerTrack? _pointerTrack;
+    private bool _hasSystemAudio;
+    private bool _hasMicrophone;
+    private double _pps = 80;
+    private double _playhead;
+    private Guid? _selectedId;
+    private Line? _playheadLine;
+    private Polygon? _playheadHandle;
+
+    private bool _isDragging;
+    private DragMode _dragMode;
+    private bool _trimLeft;
+    private Guid _trimSegmentId;
+    private double? _trimTime;
+
+    private Guid _zoomDragId;
+    private double _zoomDragStart;
+    private double _zoomDragTime;
+    private double _zoomOriginalStart;
+    private double _zoomOriginalDuration;
+    private bool _zoomTrimLeft;
+
+    public EditorTimelineControl()
+    {
+        InitializeComponent();
+        Scroller.SizeChanged += (_, _) => RenderAll();
+        Loaded += (_, _) => RenderAll();
+    }
+
+    public event Action<double>? SeekRequested;
+
+    public event Action<Guid?>? SelectionChanged;
+
+    /// <summary>第一参数为片段 ID，第二参数为 true 表示左边缘。</summary>
+    public event Action<Guid, bool, double>? TrimCommitted;
+
+    public event Action<Guid?>? ZoomSelectionChanged;
+
+    public event Action<double, double>? ZoomCreateRequested;
+
+    /// <summary>缩放片段 ID、新的起点、新的时长。</summary>
+    public event Action<Guid, double, double>? ZoomCommitRequested;
+
+    public double Duration => _map?.OutputDuration ?? 0;
+
+    public Guid? SelectedSegmentId => _selectedId;
+
+    public void SetData(
+        TimelineMap map,
+        IReadOnlyList<TimelineMediaSlice> systemAudio,
+        IReadOnlyList<TimelineMediaSlice> microphone,
+        IReadOnlyList<RecordingMarker> markers,
+        bool hasSystemAudio,
+        bool hasMicrophone,
+        PointerTrack? pointerTrack = null,
+        IReadOnlyList<ZoomClip>? zoomClips = null,
+        Guid? selectedZoomId = null)
+    {
+        _map = map;
+        _systemAudio = systemAudio;
+        _microphone = microphone;
+        _markers = markers;
+        _pointerTrack = pointerTrack;
+        _zoomClips = zoomClips ?? [];
+        _selectedZoomId = selectedZoomId;
+        _hasSystemAudio = hasSystemAudio;
+        _hasMicrophone = hasMicrophone;
+        SystemAudioDot.Opacity = hasSystemAudio ? 1 : 0.25;
+        MicrophoneDot.Opacity = hasMicrophone ? 1 : 0.25;
+        PointerDot.Opacity = pointerTrack?.HasPointer == true ? 1 : 0.25;
+        ZoomDot.Opacity = _zoomClips.Count > 0 ? 1 : 0.25;
+        if (_selectedZoomId is { } zoomId
+            && _zoomClips.All(clip => clip.Id != zoomId))
+        {
+            _selectedZoomId = null;
+        }
+        if (_selectedId is { } selected && map.SegmentForId(selected) is null)
+        {
+            _selectedId = null;
+        }
+
+        _playhead = Math.Clamp(_playhead, 0, Duration);
+        RenderAll();
+    }
+
+    public void SetSelection(Guid? segmentId)
+    {
+        if (_selectedId == segmentId)
+        {
+            return;
+        }
+
+        _selectedId = segmentId;
+        RenderAll();
+    }
+
+    public void SetZoomSelection(Guid? zoomId)
+    {
+        if (_selectedZoomId == zoomId)
+        {
+            return;
+        }
+
+        _selectedZoomId = zoomId;
+        RenderAll();
+    }
+
+    public void SetPlayhead(double outputTime, bool follow)
+    {
+        _playhead = Math.Clamp(
+            double.IsFinite(outputTime) ? outputTime : 0,
+            0,
+            Duration);
+        double x = _playhead * _pps;
+        if (_playheadLine is null)
+        {
+            RenderAll();
+        }
+        else
+        {
+            _playheadLine.X1 = x;
+            _playheadLine.X2 = x;
+            Canvas.SetLeft(_playheadHandle, Math.Max(x - 5, 0));
+        }
+
+        if (follow && Scroller.ViewportWidth > 0)
+        {
+            double offset = Scroller.HorizontalOffset;
+            double viewport = Scroller.ViewportWidth;
+            if (x < offset + 16 || x > offset + viewport - 32)
+            {
+                Scroller.ChangeView(Math.Max(x - viewport * 0.35, 0), null, null, true);
+            }
+        }
+    }
+
+    public void ZoomIn() => ZoomAtCenter(1.25);
+
+    public void ZoomOut() => ZoomAtCenter(1 / 1.25);
+
+    public double SnapTime(double time) => SnapTime(time, excludeSegmentId: null);
+
+    private void ZoomAtCenter(double factor)
+    {
+        double next = Math.Clamp(_pps * factor, MinimumPps, MaximumPps);
+        if (Math.Abs(next - _pps) < 0.01)
+        {
+            return;
+        }
+
+        double viewport = Scroller.ViewportWidth;
+        double center = Scroller.HorizontalOffset + viewport / 2;
+        double anchorTime = _pps > 0 ? center / _pps : 0;
+        _pps = next;
+        RenderAll();
+        Scroller.ChangeView(
+            Math.Max(anchorTime * _pps - viewport / 2, 0),
+            null,
+            null,
+            true);
+    }
+
+    private double SnapTime(double time, Guid? excludeSegmentId)
+    {
+        double clamped = Math.Clamp(time, 0, Duration);
+        if (_map is null)
+        {
+            return clamped;
+        }
+
+        double threshold = 7 / _pps;
+        double best = clamped;
+        double bestDistance = threshold;
+
+        void Consider(double candidate)
+        {
+            if (!double.IsFinite(candidate))
+            {
+                return;
+            }
+
+            double distance = Math.Abs(candidate - time);
+            if (distance < bestDistance)
+            {
+                best = candidate;
+                bestDistance = distance;
+            }
+        }
+
+        Consider(0);
+        Consider(Duration);
+        Consider(_playhead);
+        foreach (ResolvedRecordingSegment segment in _map.Segments)
+        {
+            if (segment.Id == excludeSegmentId)
+            {
+                continue;
+            }
+
+            Consider(segment.OutputStart);
+            Consider(segment.OutputEnd);
+        }
+
+        foreach ((RecordingMarker marker, double outputTime) in MappedMarkers())
+        {
+            _ = marker;
+            Consider(outputTime);
+        }
+
+        foreach (TimelineMediaSlice slice in _systemAudio)
+        {
+            Consider(slice.OutputStart);
+            Consider(slice.OutputEnd);
+        }
+
+        foreach (TimelineMediaSlice slice in _microphone)
+        {
+            Consider(slice.OutputStart);
+            Consider(slice.OutputEnd);
+        }
+
+        if (_pointerTrack is not null)
+        {
+            foreach (PointerClick click in _pointerTrack.Clicks)
+            {
+                Consider(click.OutputTime);
+            }
+        }
+
+        foreach (ZoomClip clip in _zoomClips)
+        {
+            Consider(clip.StartTime);
+            Consider(clip.EndTime);
+            if (clip.Keyframes is { Count: > 0 } keyframes)
+            {
+                foreach (ZoomKeyframe keyframe in keyframes)
+                {
+                    Consider(clip.StartTime + keyframe.Time);
+                }
+            }
+        }
+
+        Consider(Math.Round(clamped));
+        return Math.Clamp(best, 0, Duration);
+    }
+
+    private void RenderAll()
+    {
+        if (Surface is null)
+        {
+            return;
+        }
+
+        Surface.Children.Clear();
+        _playheadLine = null;
+        _playheadHandle = null;
+
+        double viewport = Scroller.ViewportWidth;
+        double width = Math.Max(Duration * _pps + 24, viewport > 0 ? viewport : 480);
+        Surface.Width = width;
+        Surface.Height = TotalHeight;
+
+        DrawTrackBackgrounds(width);
+        DrawRuler(width);
+        DrawMarkers();
+        DrawAudioSlices(
+            _systemAudio,
+            SystemAudioTop,
+            Color.FromArgb(0xFF, 0x37, 0xC2, 0xA0),
+            _hasSystemAudio ? "音频已全部删除" : "未录制系统声音");
+        DrawAudioSlices(
+            _microphone,
+            MicrophoneTop,
+            Color.FromArgb(0xFF, 0xE0, 0xA2, 0x3A),
+            _hasMicrophone ? "音频已全部删除" : "未录制麦克风");
+        DrawScreenClips();
+        DrawZoomTrack();
+        DrawPointerTrack();
+        DrawTrimGuide();
+        DrawPlayhead();
+    }
+
+    private void DrawTrackBackgrounds(double width)
+    {
+        AddRectangle(0, RulerHeight, width, ScreenHeight, Brush(27, 29, 35), null, 0, 0);
+        AddRectangle(0, SystemAudioTop, width, AudioHeight, Brush(22, 24, 29), null, 0, 0);
+        AddRectangle(0, MicrophoneTop, width, AudioHeight, Brush(22, 24, 29), null, 0, 0);
+        AddRectangle(0, ZoomTop, width, ZoomHeight, Brush(21, 24, 30), null, 0, 0);
+        AddRectangle(0, PointerTop, width, PointerHeight, Brush(23, 22, 30), null, 0, 0);
+        AddRectangle(0, MarkerTop, width, MarkerHeight, Brush(19, 20, 25), null, 0, 0);
+
+        foreach (double y in new[]
+        {
+            SystemAudioTop,
+            MicrophoneTop,
+            ZoomTop,
+            PointerTop,
+            MarkerTop,
+            TotalHeight - 0.5,
+        })
+        {
+            Surface.Children.Add(new Line
+            {
+                X1 = 0,
+                X2 = width,
+                Y1 = y,
+                Y2 = y,
+                Stroke = Brush(255, 255, 255, 18),
+                StrokeThickness = 1,
+            });
+        }
+    }
+
+    private void DrawRuler(double width)
+    {
+        AddRectangle(0, 0, width, RulerHeight, Brush(12, 13, 16), null, 0, 0);
+        double step = ChooseTickStep();
+        for (double time = 0; time <= Duration + 1e-6; time += step)
+        {
+            double x = time * _pps;
+            Surface.Children.Add(new Line
+            {
+                X1 = x,
+                X2 = x,
+                Y1 = 15,
+                Y2 = RulerHeight,
+                Stroke = Brush(255, 255, 255, 55),
+                StrokeThickness = 1,
+            });
+            var label = new TextBlock
+            {
+                Text = FormatTick(time, step),
+                FontSize = 10,
+                Foreground = Brush(176, 181, 194),
+            };
+            Canvas.SetLeft(label, x + 4);
+            Canvas.SetTop(label, 3);
+            Surface.Children.Add(label);
+        }
+    }
+
+    private void DrawScreenClips()
+    {
+        if (_map is null)
+        {
+            return;
+        }
+
+        int index = 0;
+        foreach (ResolvedRecordingSegment segment in _map.Segments)
+        {
+            index++;
+            double start = segment.OutputStart;
+            double end = segment.OutputEnd;
+            if (_trimTime is { } trimTime && _trimSegmentId == segment.Id)
+            {
+                if (_trimLeft)
+                {
+                    start = Math.Clamp(trimTime, 0, end);
+                }
+                else
+                {
+                    end = Math.Clamp(trimTime, start, Duration);
+                }
+            }
+
+            double width = Math.Max((end - start) * _pps, 2);
+            if (width <= 0.5)
+            {
+                continue;
+            }
+
+            double x = start * _pps;
+            bool selected = segment.Id == _selectedId;
+            var clip = new Rectangle
+            {
+                Width = width,
+                Height = ScreenHeight - 16,
+                RadiusX = 6,
+                RadiusY = 6,
+                Fill = selected ? Brush(53, 80, 122) : Brush(38, 51, 76),
+                Stroke = selected ? Brush(110, 160, 255) : Brush(68, 94, 136),
+                StrokeThickness = selected ? 1.6 : 1,
+            };
+            Canvas.SetLeft(clip, x);
+            Canvas.SetTop(clip, ScreenTop + 8);
+            Surface.Children.Add(clip);
+            ToolTipService.SetToolTip(
+                clip,
+                $"源 {FormatDuration(segment.SourceStart)} – {FormatDuration(segment.SourceEnd)}"
+                + $" · {segment.PlaybackRate:0.##}×");
+
+            if (width > 52)
+            {
+                var label = new TextBlock
+                {
+                    Text = $"片段 {index} · {FormatClipDuration(segment.OutputDuration)}"
+                        + $" · {segment.PlaybackRate:0.##}×",
+                    FontSize = 11,
+                    Foreground = Brush(232, 236, 244),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = Math.Max(width - 16, 4),
+                };
+                Canvas.SetLeft(label, x + 8);
+                Canvas.SetTop(label, ScreenTop + 17);
+                Surface.Children.Add(label);
+
+                var sourceLabel = new TextBlock
+                {
+                    Text = $"{FormatSourceTime(segment.SourceStart)} → {FormatSourceTime(segment.SourceEnd)}",
+                    FontSize = 9.5,
+                    Foreground = Brush(180, 196, 224),
+                    Opacity = 0.75,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = Math.Max(width - 16, 4),
+                };
+                Canvas.SetLeft(sourceLabel, x + 8);
+                Canvas.SetTop(sourceLabel, ScreenTop + 37);
+                Surface.Children.Add(sourceLabel);
+            }
+
+            if (selected && width > TrimHandleWidth * 2)
+            {
+                AddRectangle(
+                    x + 1,
+                    ScreenTop + 11,
+                    4,
+                    ScreenHeight - 22,
+                    Brush(185, 211, 255),
+                    null,
+                    2,
+                    0);
+                AddRectangle(
+                    x + width - 5,
+                    ScreenTop + 11,
+                    4,
+                    ScreenHeight - 22,
+                    Brush(185, 211, 255),
+                    null,
+                    2,
+                    0);
+            }
+        }
+    }
+
+    private void DrawAudioSlices(
+        IReadOnlyList<TimelineMediaSlice> slices,
+        double top,
+        Color color,
+        string emptyText)
+    {
+        if (slices.Count == 0)
+        {
+            var empty = new TextBlock
+            {
+                Text = emptyText,
+                FontSize = 10,
+                Foreground = Brush(160, 166, 178),
+                Opacity = 0.55,
+            };
+            Canvas.SetLeft(empty, 12);
+            Canvas.SetTop(empty, top + 14);
+            Surface.Children.Add(empty);
+            return;
+        }
+
+        foreach (TimelineMediaSlice slice in slices)
+        {
+            double width = Math.Max(slice.Duration * _pps, 2);
+            double x = slice.OutputStart * _pps;
+            AddRectangle(
+                x,
+                top + 7,
+                width,
+                AudioHeight - 14,
+                Brush(color, 190),
+                Brush(color, 255),
+                1,
+                5);
+
+            if (width > 78)
+            {
+                var label = new TextBlock
+                {
+                    Text = top < MicrophoneTop ? "系统声音" : "麦克风",
+                    FontSize = 10,
+                    Foreground = Brush(12, 16, 18),
+                    Opacity = 0.75,
+                    MaxWidth = Math.Max(width - 12, 4),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                Canvas.SetLeft(label, x + 7);
+                Canvas.SetTop(label, top + 13);
+                Surface.Children.Add(label);
+            }
+        }
+    }
+
+    private void DrawZoomTrack()
+    {
+        foreach (ZoomClip clip in _zoomClips)
+        {
+            double start = clip.StartTime;
+            double end = clip.EndTime;
+            bool dragging = _isDragging
+                && _zoomDragId == clip.Id
+                && _dragMode is DragMode.ZoomMove or DragMode.ZoomTrim;
+
+            if (dragging)
+            {
+                if (_dragMode == DragMode.ZoomMove)
+                {
+                    double maxStart = Math.Max(Duration - _zoomOriginalDuration, 0);
+                    start = Math.Clamp(
+                        _zoomOriginalStart + (_zoomDragTime - _zoomDragStart),
+                        0,
+                        maxStart);
+                    end = start + _zoomOriginalDuration;
+                }
+                else if (_zoomTrimLeft)
+                {
+                    double originalEnd = _zoomOriginalStart + _zoomOriginalDuration;
+                    start = Math.Clamp(
+                        _zoomDragTime,
+                        0,
+                        Math.Max(originalEnd - ZoomClip.MinimumDuration, 0));
+                    end = originalEnd;
+                }
+                else
+                {
+                    start = _zoomOriginalStart;
+                    end = Math.Clamp(
+                        _zoomDragTime,
+                        _zoomOriginalStart + ZoomClip.MinimumDuration,
+                        Duration);
+                }
+            }
+
+            double width = Math.Max((end - start) * _pps, 2);
+            if (width <= 0.5)
+            {
+                continue;
+            }
+
+            bool selected = clip.Id == _selectedZoomId;
+            AddRectangle(
+                start * _pps,
+                ZoomTop + 6,
+                width,
+                ZoomHeight - 12,
+                selected ? Brush(37, 99, 235, 210) : Brush(30, 58, 138, 170),
+                selected ? Brush(147, 197, 253) : Brush(59, 130, 246),
+                selected ? 1.6 : 1,
+                5);
+
+            if (width > 42)
+            {
+                var label = new TextBlock
+                {
+                    Text = clip.HasKeyframes
+                        ? "关键帧"
+                        : $"{clip.Scale:0.##}×",
+                    FontSize = 10,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = Brush(226, 232, 240),
+                    MaxWidth = Math.Max(width - 12, 4),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                Canvas.SetLeft(label, start * _pps + 7);
+                Canvas.SetTop(label, ZoomTop + 10);
+                Surface.Children.Add(label);
+            }
+
+            ToolTipService.SetToolTip(
+                Surface.Children[^1],
+                clip.HasKeyframes
+                    ? $"关键帧缩放 · {clip.Keyframes!.Count} 帧 · {FormatDuration(start)} – {FormatDuration(end)}"
+                    : $"缩放 {clip.Scale:0.##}× · {FormatDuration(start)} – {FormatDuration(end)}");
+
+            if (clip.Keyframes is { Count: > 0 } keyframes)
+            {
+                double clipDuration = end - start;
+                foreach (ZoomKeyframe keyframe in keyframes)
+                {
+                    double localTime = keyframe.Time;
+                    if (dragging
+                        && _dragMode == DragMode.ZoomTrim
+                        && _zoomTrimLeft)
+                    {
+                        localTime -= start - clip.StartTime;
+                    }
+
+                    if (localTime < -0.001 || localTime > clipDuration + 0.001)
+                    {
+                        continue;
+                    }
+
+                    double keyframeX = (start + localTime) * _pps;
+                    double keyframeY = ZoomTop + ZoomHeight / 2.0;
+                    double outputTime = start + localTime;
+                    bool active = _selectedZoomId == clip.Id
+                        && Math.Abs(outputTime - _playhead) <= ZoomKeyframeSnap;
+                    var diamond = new Polygon
+                    {
+                        Points = new PointCollection
+                        {
+                            new Point(keyframeX, keyframeY - 4),
+                            new Point(keyframeX + 4, keyframeY),
+                            new Point(keyframeX, keyframeY + 4),
+                            new Point(keyframeX - 4, keyframeY),
+                        },
+                        Fill = active
+                            ? Brush(255, 204, 85)
+                            : Brush(226, 232, 240),
+                    };
+                    Surface.Children.Add(diamond);
+                }
+            }
+        }
+        if (_isDragging && _dragMode == DragMode.ZoomCreate)
+        {
+            double start = Math.Min(_zoomDragStart, _zoomDragTime);
+            double end = Math.Max(_zoomDragStart, _zoomDragTime);
+            if (end - start < 0.05)
+            {
+                end = start + 0.05;
+            }
+
+            double width = Math.Max((end - start) * _pps, 2);
+            AddRectangle(
+                start * _pps,
+                ZoomTop + 6,
+                width,
+                ZoomHeight - 12,
+                Brush(37, 99, 235, 90),
+                Brush(96, 165, 250),
+                1,
+                5);
+            if (width > 42)
+            {
+                var label = new TextBlock
+                {
+                    Text = "新缩放",
+                    FontSize = 10,
+                    Foreground = Brush(219, 234, 254),
+                };
+                Canvas.SetLeft(label, start * _pps + 7);
+                Canvas.SetTop(label, ZoomTop + 10);
+                Surface.Children.Add(label);
+            }
+
+            return;
+        }
+
+        if (_zoomClips.Count == 0)
+        {
+            var hint = new TextBlock
+            {
+                Text = "在此轨道拖动创建缩放",
+                FontSize = 10,
+                Foreground = Brush(160, 166, 178),
+                Opacity = 0.55,
+            };
+            Canvas.SetLeft(hint, 12);
+            Canvas.SetTop(hint, ZoomTop + 8);
+            Surface.Children.Add(hint);
+        }
+    }
+
+    private void DrawPointerTrack()
+    {
+        if (_pointerTrack is null || !_pointerTrack.HasPointer)
+        {
+            var empty = new TextBlock
+            {
+                Text = "未记录指针",
+                FontSize = 10,
+                Foreground = Brush(160, 166, 178),
+                Opacity = 0.55,
+            };
+            Canvas.SetLeft(empty, 12);
+            Canvas.SetTop(empty, PointerTop + 8);
+            Surface.Children.Add(empty);
+            return;
+        }
+
+        foreach (PointerTrackRange range in _pointerTrack.Ranges)
+        {
+            if (!range.HasEvents)
+            {
+                continue;
+            }
+
+            double width = Math.Max((range.End - range.Start) * _pps, 2);
+            AddRectangle(
+                range.Start * _pps,
+                PointerTop + 11,
+                width,
+                8,
+                Brush(192, 132, 252, 80),
+                null,
+                0,
+                4);
+        }
+
+        foreach (PointerClick click in _pointerTrack.Clicks)
+        {
+            double x = click.OutputTime * _pps;
+            double y = PointerTop + PointerHeight / 2.0;
+            bool left = click.Kind == PointerEventKind.LeftClick;
+            var dot = new Ellipse
+            {
+                Width = 8,
+                Height = 8,
+                Fill = left ? Brush(192, 132, 252) : Brush(244, 114, 182),
+            };
+            Canvas.SetLeft(dot, x - 4);
+            Canvas.SetTop(dot, y - 4);
+            Surface.Children.Add(dot);
+            ToolTipService.SetToolTip(
+                dot,
+                $"{(left ? "左键" : "右键")} · {FormatDuration(click.OutputTime)}");
+        }
+    }
+
+    private void DrawMarkers()
+    {
+        foreach ((RecordingMarker marker, double outputTime) in MappedMarkers())
+        {
+            double x = outputTime * _pps;
+            var guide = new Line
+            {
+                X1 = x,
+                X2 = x,
+                Y1 = RulerHeight,
+                Y2 = MarkerTop,
+                Stroke = Brush(255, 204, 85, 48),
+                StrokeThickness = 1,
+                StrokeDashArray = new DoubleCollection { 3, 4 },
+            };
+            Surface.Children.Add(guide);
+
+            double y = MarkerTop + MarkerHeight / 2.0;
+            var diamond = new Polygon
+            {
+                Points = new PointCollection
+                {
+                    new Point(x, y - 5),
+                    new Point(x + 5, y),
+                    new Point(x, y + 5),
+                    new Point(x - 5, y),
+                },
+                Fill = Brush(255, 204, 85),
+            };
+            Surface.Children.Add(diamond);
+            ToolTipService.SetToolTip(
+                diamond,
+                $"标记 {marker.Number} · {FormatDuration(outputTime)}");
+
+            var label = new TextBlock
+            {
+                Text = marker.Number.ToString(),
+                FontSize = 9,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = Brush(255, 214, 116),
+            };
+            Canvas.SetLeft(label, x + 7);
+            Canvas.SetTop(label, y - 7);
+            Surface.Children.Add(label);
+        }
+    }
+
+    private void DrawTrimGuide()
+    {
+        if (_dragMode != DragMode.Trim || _trimTime is not { } time)
+        {
+            return;
+        }
+
+        double x = time * _pps;
+        Surface.Children.Add(new Line
+        {
+            X1 = x,
+            X2 = x,
+            Y1 = RulerHeight,
+            Y2 = MarkerTop,
+            Stroke = Brush(255, 255, 255, 170),
+            StrokeThickness = 1,
+        });
+    }
+
+    private void DrawPlayhead()
+    {
+        double x = _playhead * _pps;
+        _playheadLine = new Line
+        {
+            X1 = x,
+            X2 = x,
+            Y1 = 0,
+            Y2 = TotalHeight,
+            Stroke = Brush(255, 98, 89),
+            StrokeThickness = 1.5,
+        };
+        Surface.Children.Add(_playheadLine);
+
+        _playheadHandle = new Polygon
+        {
+            Points = new PointCollection
+            {
+                new Point(0, 0),
+                new Point(10, 0),
+                new Point(5, 7),
+            },
+            Fill = Brush(255, 98, 89),
+        };
+        Canvas.SetLeft(_playheadHandle, Math.Max(x - 5, 0));
+        Canvas.SetTop(_playheadHandle, 0);
+        Surface.Children.Add(_playheadHandle);
+    }
+
+    private IEnumerable<(RecordingMarker Marker, double OutputTime)> MappedMarkers()
+    {
+        if (_map is null)
+        {
+            yield break;
+        }
+
+        foreach (RecordingMarker marker in _markers)
+        {
+            if (_map.OutputTimeForSourceTime(marker.SourceTime) is { } outputTime)
+            {
+                yield return (marker, outputTime);
+            }
+        }
+    }
+
+    private double ChooseTickStep()
+    {
+        foreach (double step in TickSteps)
+        {
+            if (step * _pps >= 56)
+            {
+                return step;
+            }
+        }
+
+        return TickSteps[^1];
+    }
+
+    private ResolvedRecordingSegment? HitSegment(double x)
+    {
+        if (_map is null)
+        {
+            return null;
+        }
+
+        // 已选片段优先：剪切点正好落在两段交界处时，仍要能抓到它的边缘手柄。
+        if (_selectedId is { } selectedId
+            && _map.SegmentForId(selectedId) is { } selected)
+        {
+            double selectedLeft = selected.OutputStart * _pps;
+            double selectedRight = selected.OutputEnd * _pps;
+            if (x >= selectedLeft - TrimHandleWidth
+                && x <= selectedRight + TrimHandleWidth)
+            {
+                return selected;
+            }
+        }
+
+        foreach (ResolvedRecordingSegment segment in _map.Segments)
+        {
+            double left = segment.OutputStart * _pps;
+            double right = segment.OutputEnd * _pps;
+            if (x >= left && x < right)
+            {
+                return segment;
+            }
+        }
+
+        return null;
+    }
+
+    private bool TryHitMarker(double x, out double outputTime)
+    {
+        outputTime = 0;
+        double best = 9;
+        bool found = false;
+        foreach ((RecordingMarker marker, double time) in MappedMarkers())
+        {
+            _ = marker;
+            double distance = Math.Abs(time * _pps - x);
+            if (distance <= best)
+            {
+                best = distance;
+                outputTime = time;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    private void SurfacePointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(Surface);
+        if (!point.Properties.IsLeftButtonPressed || _map is null)
+        {
+            return;
+        }
+
+        double x = point.Position.X;
+        double y = point.Position.Y;
+        _isDragging = true;
+        _dragMode = DragMode.None;
+        Surface.CapturePointer(e.Pointer);
+
+        if (y <= RulerHeight)
+        {
+            BeginScrub(x);
+        }
+        else if (y >= ScreenTop && y < SystemAudioTop)
+        {
+            ResolvedRecordingSegment? hit = HitSegment(x);
+            if (hit is { } segment)
+            {
+                if (_selectedId == segment.Id)
+                {
+                    double left = segment.OutputStart * _pps;
+                    double right = segment.OutputEnd * _pps;
+                    if (Math.Abs(x - left) <= TrimHandleWidth)
+                    {
+                        BeginTrim(segment.Id, leftEdge: true, x);
+                    }
+                    else if (Math.Abs(x - right) <= TrimHandleWidth)
+                    {
+                        BeginTrim(segment.Id, leftEdge: false, x);
+                    }
+                    else
+                    {
+                        Select(segment.Id);
+                    }
+                }
+                else
+                {
+                    Select(segment.Id);
+                }
+            }
+            else
+            {
+                Select(null);
+                BeginScrub(x);
+            }
+        }
+        else if (y >= ZoomTop && y < PointerTop)
+        {
+            BeginZoomGesture(x);
+        }
+        else if (y >= MarkerTop && y < TotalHeight)
+        {
+            if (TryHitMarker(x, out double markerTime))
+            {
+                _dragMode = DragMode.Scrub;
+                SetPlayhead(markerTime, follow: false);
+                SeekRequested?.Invoke(markerTime);
+            }
+            else
+            {
+                BeginScrub(x);
+            }
+        }
+        else
+        {
+            BeginScrub(x);
+        }
+
+        e.Handled = true;
+    }
+
+    private void SurfacePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDragging)
+        {
+            return;
+        }
+
+        Point position = e.GetCurrentPoint(Surface).Position;
+        if (_dragMode == DragMode.Scrub)
+        {
+            double time = SnapTime(XToTime(position.X));
+            SetPlayhead(time, follow: false);
+            SeekRequested?.Invoke(time);
+        }
+        else if (_dragMode == DragMode.Trim)
+        {
+            _trimTime = SnapTime(XToTime(position.X), _trimSegmentId);
+            RenderAll();
+        }
+        else if (_dragMode is DragMode.ZoomCreate
+            or DragMode.ZoomMove
+            or DragMode.ZoomTrim)
+        {
+            _zoomDragTime = SnapTime(XToTime(position.X));
+            RenderAll();
+        }
+    }
+
+    private void SurfacePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDragging)
+        {
+            return;
+        }
+
+        _isDragging = false;
+        if (_dragMode == DragMode.Trim && _trimTime is { } time)
+        {
+            TrimCommitted?.Invoke(_trimSegmentId, _trimLeft, time);
+        }
+        else if (_dragMode == DragMode.ZoomCreate)
+        {
+            double start = Math.Min(_zoomDragStart, _zoomDragTime);
+            double end = Math.Max(_zoomDragStart, _zoomDragTime);
+            if (end - start < 0.25)
+            {
+                end = Math.Min(start + 2, Duration);
+                if (end - start < ZoomClip.MinimumDuration)
+                {
+                    start = Math.Max(0, Duration - ZoomClip.MinimumDuration);
+                    end = Duration;
+                }
+            }
+
+            if (end - start >= ZoomClip.MinimumDuration)
+            {
+                ZoomCreateRequested?.Invoke(start, end);
+            }
+        }
+        else if (_dragMode == DragMode.ZoomMove)
+        {
+            double maxStart = Math.Max(Duration - _zoomOriginalDuration, 0);
+            double newStart = Math.Clamp(
+                _zoomOriginalStart + (_zoomDragTime - _zoomDragStart),
+                0,
+                maxStart);
+            ZoomCommitRequested?.Invoke(
+                _zoomDragId,
+                newStart,
+                _zoomOriginalDuration);
+        }
+        else if (_dragMode == DragMode.ZoomTrim)
+        {
+            double originalEnd = _zoomOriginalStart + _zoomOriginalDuration;
+            double newStart;
+            double newDuration;
+            if (_zoomTrimLeft)
+            {
+                newStart = Math.Clamp(
+                    _zoomDragTime,
+                    0,
+                    Math.Max(originalEnd - ZoomClip.MinimumDuration, 0));
+                newDuration = originalEnd - newStart;
+            }
+            else
+            {
+                newStart = _zoomOriginalStart;
+                double newEnd = Math.Clamp(
+                    _zoomDragTime,
+                    _zoomOriginalStart + ZoomClip.MinimumDuration,
+                    Duration);
+                newDuration = newEnd - newStart;
+            }
+
+            ZoomCommitRequested?.Invoke(_zoomDragId, newStart, newDuration);
+        }
+
+        _dragMode = DragMode.None;
+        _trimTime = null;
+        Surface.ReleasePointerCapture(e.Pointer);
+        RenderAll();
+        e.Handled = true;
+    }
+
+    private void SurfacePointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        _isDragging = false;
+        _dragMode = DragMode.None;
+        _trimTime = null;
+        RenderAll();
+    }
+
+    private void SurfacePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (_isDragging)
+        {
+            _isDragging = false;
+            _dragMode = DragMode.None;
+            _trimTime = null;
+            RenderAll();
+        }
+    }
+
+    private void SurfacePointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(Surface);
+        int delta = point.Properties.MouseWheelDelta;
+        if ((e.KeyModifiers & VirtualKeyModifiers.Control) != 0)
+        {
+            double viewportX = point.Position.X - Scroller.HorizontalOffset;
+            double anchorTime = _pps > 0 ? point.Position.X / _pps : 0;
+            double factor = delta > 0 ? 1.2 : 1 / 1.2;
+            double next = Math.Clamp(_pps * factor, MinimumPps, MaximumPps);
+            if (Math.Abs(next - _pps) > 0.01)
+            {
+                _pps = next;
+                RenderAll();
+                Scroller.ChangeView(
+                    Math.Max(anchorTime * _pps - viewportX, 0),
+                    null,
+                    null,
+                    true);
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        Scroller.ChangeView(
+            Math.Max(Scroller.HorizontalOffset - delta, 0),
+            null,
+            null,
+            true);
+        e.Handled = true;
+    }
+
+    private void BeginScrub(double x)
+    {
+        _dragMode = DragMode.Scrub;
+        double time = SnapTime(XToTime(x));
+        SetPlayhead(time, follow: false);
+        SeekRequested?.Invoke(time);
+    }
+
+    private void BeginTrim(Guid segmentId, bool leftEdge, double x)
+    {
+        _dragMode = DragMode.Trim;
+        _trimSegmentId = segmentId;
+        _trimLeft = leftEdge;
+        _trimTime = SnapTime(XToTime(x), segmentId);
+        RenderAll();
+    }
+
+    private void BeginZoomGesture(double x)
+    {
+        if (TryHitZoomKeyframe(x, out ZoomClip? keyframeClip, out double keyframeTime)
+            && keyframeClip is not null)
+        {
+            SelectZoom(keyframeClip.Id);
+            _dragMode = DragMode.None;
+            double outputTime = keyframeClip.StartTime + keyframeTime;
+            SetPlayhead(outputTime, follow: false);
+            SeekRequested?.Invoke(outputTime);
+            RenderAll();
+            return;
+        }
+
+        ZoomClip? hit = HitZoomClip(x);
+        if (hit is null)
+        {
+            SelectZoom(null);
+            _dragMode = DragMode.ZoomCreate;
+            _zoomDragStart = SnapTime(XToTime(x));
+            _zoomDragTime = _zoomDragStart;
+            RenderAll();
+            return;
+        }
+
+        SelectZoom(hit.Id);
+        double left = hit.StartTime * _pps;
+        double right = hit.EndTime * _pps;
+        _zoomDragId = hit.Id;
+        _zoomDragStart = XToTime(x);
+        _zoomDragTime = _zoomDragStart;
+        _zoomOriginalStart = hit.StartTime;
+        _zoomOriginalDuration = hit.Duration;
+
+        if (Math.Abs(x - left) <= TrimHandleWidth)
+        {
+            _dragMode = DragMode.ZoomTrim;
+            _zoomTrimLeft = true;
+        }
+        else if (Math.Abs(x - right) <= TrimHandleWidth)
+        {
+            _dragMode = DragMode.ZoomTrim;
+            _zoomTrimLeft = false;
+        }
+        else
+        {
+            _dragMode = DragMode.ZoomMove;
+        }
+
+        RenderAll();
+    }
+
+    private ZoomClip? HitZoomClip(double x)
+    {
+        for (int index = _zoomClips.Count - 1; index >= 0; index--)
+        {
+            ZoomClip clip = _zoomClips[index];
+            double left = clip.StartTime * _pps;
+            double right = clip.EndTime * _pps;
+            if (x >= left - 2 && x <= right + 2)
+            {
+                return clip;
+            }
+        }
+
+        return null;
+    }
+
+    private bool TryHitZoomKeyframe(
+        double x,
+        out ZoomClip? clip,
+        out double keyframeTime)
+    {
+        clip = null;
+        keyframeTime = 0;
+        for (int clipIndex = _zoomClips.Count - 1; clipIndex >= 0; clipIndex--)
+        {
+            ZoomClip candidate = _zoomClips[clipIndex];
+            if (candidate.Keyframes is not { Count: > 0 } keyframes)
+            {
+                continue;
+            }
+
+            foreach (ZoomKeyframe keyframe in keyframes)
+            {
+                double keyframeX = (candidate.StartTime + keyframe.Time) * _pps;
+                if (Math.Abs(x - keyframeX) <= ZoomKeyframeHitRadius)
+                {
+                    clip = candidate;
+                    keyframeTime = keyframe.Time;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private void SelectZoom(Guid? zoomId)
+    {
+        if (_selectedZoomId == zoomId)
+        {
+            return;
+        }
+
+        _selectedZoomId = zoomId;
+        RenderAll();
+        ZoomSelectionChanged?.Invoke(zoomId);
+    }
+
+    private void Select(Guid? segmentId)
+    {
+        if (_selectedId == segmentId)
+        {
+            return;
+        }
+
+        _selectedId = segmentId;
+        RenderAll();
+        SelectionChanged?.Invoke(segmentId);
+    }
+
+    private double XToTime(double x) =>
+        _pps <= 0 ? 0 : Math.Clamp(x / _pps, 0, Duration);
+
+    private void AddRectangle(
+        double left,
+        double top,
+        double width,
+        double height,
+        Brush fill,
+        Brush? stroke,
+        double strokeThickness,
+        double radius)
+    {
+        var rectangle = new Rectangle
+        {
+            Width = Math.Max(width, 0),
+            Height = Math.Max(height, 0),
+            Fill = fill,
+            Stroke = stroke,
+            StrokeThickness = strokeThickness,
+            RadiusX = radius,
+            RadiusY = radius,
+        };
+        Canvas.SetLeft(rectangle, left);
+        Canvas.SetTop(rectangle, top);
+        Surface.Children.Add(rectangle);
+    }
+
+    private static SolidColorBrush Brush(byte r, byte g, byte b, byte a = 255) =>
+        new(Color.FromArgb(a, r, g, b));
+
+    private static SolidColorBrush Brush(Color color) => new(color);
+
+    private static SolidColorBrush Brush(Color color, byte alpha) =>
+        new(Color.FromArgb(alpha, color.R, color.G, color.B));
+
+    private static string FormatTick(double time, double step) =>
+        step < 1 ? $"{time:0.0}s" : FormatDuration(time);
+
+    private static string FormatDuration(double seconds)
+    {
+        var value = TimeSpan.FromSeconds(Math.Max(seconds, 0));
+        return value.TotalHours >= 1
+            ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}"
+            : $"{value.Minutes:00}:{value.Seconds:00}";
+    }
+
+    private static string FormatClipDuration(double seconds)
+    {
+        if (seconds < 10)
+        {
+            return $"{seconds:0.0}s";
+        }
+
+        return FormatDuration(seconds);
+    }
+
+    private static string FormatSourceTime(double seconds)
+    {
+        var value = TimeSpan.FromSeconds(Math.Max(seconds, 0));
+        string tenths = (value.Milliseconds / 100).ToString();
+        return value.TotalHours >= 1
+            ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}.{tenths}"
+            : $"{value.Minutes:00}:{value.Seconds:00}.{tenths}";
+    }
+
+    private enum DragMode
+    {
+        None,
+        Scrub,
+        Trim,
+        ZoomCreate,
+        ZoomMove,
+        ZoomTrim,
+    }
+}

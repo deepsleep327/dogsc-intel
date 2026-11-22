@@ -1,0 +1,182 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Windows.Graphics;
+using WinRT.Interop;
+
+namespace DogSC.App;
+
+/// <summary>浮岛窗口策略：无边框、置顶、圆角裁剪、从录制画面中排除。</summary>
+internal static class IslandWindow
+{
+    private const uint WdaExcludeFromCapture = 0x00000011;
+
+    internal sealed record SavedPosition(int X, int Y);
+
+    private static string StateDirectory
+    {
+        get
+        {
+            string? overrideDirectory = Environment.GetEnvironmentVariable("DOGSC_STATE_DIR");
+            return !string.IsNullOrWhiteSpace(overrideDirectory)
+                ? overrideDirectory
+                : Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "DogSC");
+        }
+    }
+
+    private static string PositionFile => Path.Combine(StateDirectory, "island-position.json");
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRoundRectRgn(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int widthEllipse,
+        int heightEllipse);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorPoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out CursorPoint point);
+
+    public static void Configure(Window window)
+    {
+        IntPtr hwnd = WindowNative.GetWindowHandle(window);
+        try { window.AppWindow.IsShownInSwitchers = false; } catch { }
+
+        if (window.AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.SetBorderAndTitleBar(false, false);
+            presenter.IsAlwaysOnTop = true;
+            presenter.IsResizable = false;
+            presenter.IsMaximizable = false;
+            presenter.IsMinimizable = false;
+        }
+
+        if (Environment.GetEnvironmentVariable("DOGSC_ISLAND_CAPTURABLE") != "1")
+        {
+            try { SetWindowDisplayAffinity(hwnd, WdaExcludeFromCapture); } catch { }
+        }
+    }
+
+    public static void SetIslandSize(
+        Window window,
+        int widthDip,
+        int heightDip,
+        double cornerRadiusDip,
+        bool centerOnWorkArea = false,
+        PointInt32? savedCenter = null)
+    {
+        IntPtr hwnd = WindowNative.GetWindowHandle(window);
+        double scale = Math.Max(GetDpiForWindow(hwnd) / 96.0, 1.0);
+        int width = Math.Max((int)Math.Round(widthDip * scale), 1);
+        int height = Math.Max((int)Math.Round(heightDip * scale), 1);
+
+        DisplayArea area = savedCenter is { } centerPoint
+            ? DisplayArea.GetFromPoint(centerPoint, DisplayAreaFallback.Primary)
+            : DisplayArea.GetFromWindowId(window.AppWindow.Id, DisplayAreaFallback.Primary);
+        RectInt32 work = area.WorkArea;
+        PointInt32 position = window.AppWindow.Position;
+        SizeInt32 size = window.AppWindow.Size;
+
+        int centerX = savedCenter?.X
+            ?? (centerOnWorkArea ? work.X + work.Width / 2 : position.X + size.Width / 2);
+        int centerY = savedCenter?.Y
+            ?? (centerOnWorkArea ? work.Y + work.Height / 2 : position.Y + size.Height / 2);
+        int x = Math.Clamp(centerX - width / 2, work.X, Math.Max(work.X + work.Width - width, work.X));
+        int y = Math.Clamp(centerY - height / 2, work.Y, Math.Max(work.Y + work.Height - height, work.Y));
+
+        window.AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+
+        int radius = Math.Max((int)Math.Round(cornerRadiusDip * scale), 1);
+        IntPtr region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+        if (region != IntPtr.Zero)
+        {
+            SetWindowRgn(hwnd, region, true);
+        }
+    }
+
+    public static PointInt32? LoadSavedCenter()
+    {
+        try
+        {
+            if (!File.Exists(PositionFile))
+            {
+                return null;
+            }
+
+            SavedPosition? saved = JsonSerializer.Deserialize<SavedPosition>(File.ReadAllText(PositionFile));
+            return saved is null ? null : new PointInt32(saved.X, saved.Y);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static void SaveCenter(Window window)
+    {
+        try
+        {
+            PointInt32 position = window.AppWindow.Position;
+            SizeInt32 size = window.AppWindow.Size;
+            string directory = Path.GetDirectoryName(PositionFile)!;
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(
+                PositionFile,
+                JsonSerializer.Serialize(new SavedPosition(
+                    position.X + size.Width / 2,
+                    position.Y + size.Height / 2)));
+        }
+        catch
+        {
+            // 位置记忆失败不影响录制。
+        }
+    }
+
+    public static PointInt32 GetCursorPosition()
+    {
+        return GetCursorPos(out CursorPoint point)
+            ? new PointInt32(point.X, point.Y)
+            : new PointInt32(0, 0);
+    }
+
+    public static void MoveTo(Window window, int x, int y)
+    {
+        window.AppWindow.Move(new PointInt32(x, y));
+    }
+
+    public static void ClampToWorkArea(Window window)
+    {
+        DisplayArea area = DisplayArea.GetFromWindowId(window.AppWindow.Id, DisplayAreaFallback.Primary);
+        RectInt32 work = area.WorkArea;
+        PointInt32 position = window.AppWindow.Position;
+        SizeInt32 size = window.AppWindow.Size;
+        int x = Math.Clamp(position.X, work.X, Math.Max(work.X + work.Width - size.Width, work.X));
+        int y = Math.Clamp(position.Y, work.Y, Math.Max(work.Y + work.Height - size.Height, work.Y));
+        if (x != position.X || y != position.Y)
+        {
+            window.AppWindow.Move(new PointInt32(x, y));
+        }
+    }
+}

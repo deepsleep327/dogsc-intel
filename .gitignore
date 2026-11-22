@@ -13,3 +13,13 @@ DerivedData/
 *.dogscproject/
 *.silkyproject/
 /open-check-project.command
+
+# Windows / .NET
+bin/
+obj/
+.vs/
+*.user
+*.dotnet/
+windows/.build/
+windows/artifacts/
+windows/.tools/

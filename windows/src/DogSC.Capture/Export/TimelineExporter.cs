@@ -1,0 +1,305 @@
+using DogSC.Core.Editor;
+using DogSC.Core.Export;
+using DogSC.Core.Media;
+
+namespace DogSC.Capture.Export;
+
+public sealed record ExportProgress(double Fraction, int FrameIndex, int TotalFrames);
+
+public sealed record ExportResult(
+    string OutputPath,
+    int Width,
+    int Height,
+    int FrameRate,
+    double Duration,
+    int FrameCount,
+    bool HasAudio,
+    bool HasPointer,
+    bool HasZoom,
+    bool QualityVbr,
+    int VideoBitrate,
+    long FileSize);
+
+/// <summary>
+/// 把编辑后的工程重编码为单个 MP4：按 <see cref="ExportPlan"/> 逐帧取样视频，
+/// 同时按时间线混音系统声音与麦克风，最后原子地落到目标路径。
+/// </summary>
+public static class TimelineExporter
+{
+    private const int AudioSampleRate = ExportMp4Writer.AudioSampleRate;
+
+    public static ExportResult Export(
+        EditorProject project,
+        string sessionDirectory,
+        string outputPath,
+        ExportSettings? settings = null,
+        IProgress<ExportProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        string directory = Path.GetFullPath(sessionDirectory);
+        string videoPath = Path.Combine(directory, project.Media.Screen.RelativePath);
+        if (!File.Exists(videoPath))
+        {
+            throw new FileNotFoundException("找不到工程引用的屏幕视频。", videoPath);
+        }
+
+        string fullOutput = Path.GetFullPath(outputPath);
+        if (string.Equals(fullOutput, videoPath, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("导出文件不能覆盖原始录屏。");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(fullOutput)!);
+        string tempPath = Path.Combine(
+            Path.GetDirectoryName(fullOutput)!,
+            $".{Path.GetFileNameWithoutExtension(fullOutput)}-{Guid.NewGuid():N}.tmp.mp4");
+
+        try
+        {
+            TimelineMap map = TimelineMap.Create(
+                project.Timeline.SourceSequence,
+                project.SourceDuration);
+            ExportSettings effective = settings ?? project.ExportSettings;
+            int frameRate = Math.Clamp((int)effective.FrameRate, 1, 120);
+            var plan = new ExportPlan(map, frameRate);
+
+            (int sourceWidth, int sourceHeight) =
+                Mp4VideoFrameReader.ProbeDimensions(videoPath);
+            (int targetWidth, int targetHeight) =
+                effective.ResolveSize(sourceWidth, sourceHeight);
+            int videoBitrate = effective.ResolveVideoBitrate(
+                targetWidth,
+                targetHeight,
+                frameRate);
+
+            Mp4VideoFrameReader reader;
+            try
+            {
+                reader = new Mp4VideoFrameReader(
+                    videoPath,
+                    targetWidth,
+                    targetHeight);
+            }
+            catch
+            {
+                // 源解码器不支持目标尺寸时退回源尺寸，再在 CPU 上缩放。
+                reader = new Mp4VideoFrameReader(videoPath);
+            }
+
+            using (reader)
+            {
+                bool needsScale = reader.Width != targetWidth
+                    || reader.Height != targetHeight;
+
+                using var mixer = new TimelineAudioMixer(project, map, directory);
+                IReadOnlyList<PointerEventRecord> pointerEvents =
+                    PointerEventStore.Load(directory, project.Media.PointerEvents);
+                PointerTrack? pointerTrack = pointerEvents.Count > 0
+                    ? PointerTrack.Create(map, pointerEvents)
+                    : null;
+                ZoomTrack zoomTrack = ZoomTrack.Create(
+                    project.Timeline.ZoomClips,
+                    map.OutputDuration);
+
+                int audioCapacity =
+                    ((int)Math.Ceiling(AudioSampleRate / (double)frameRate) + 2) * 2;
+                short[] audioBuffer = new short[audioCapacity];
+
+                int writtenFrames;
+                bool qualityVbr;
+                using (var writer = new ExportMp4Writer(
+                           tempPath,
+                           targetWidth,
+                           targetHeight,
+                           frameRate,
+                           mixer.HasAudio,
+                           videoBitrate,
+                           effective.ResolveEncoderQuality()))
+                {
+                    Guid activeSegmentId = Guid.Empty;
+                    for (int index = 0; index < plan.TotalFrames; index++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        ExportFrame? frame = plan.FrameAt(index);
+                        if (frame is null)
+                        {
+                            break;
+                        }
+
+                        if (frame.Value.SegmentId != activeSegmentId)
+                        {
+                            ResolvedRecordingSegment segment =
+                                map.SegmentForId(frame.Value.SegmentId)
+                                ?? throw new TimelineMapException(
+                                    TimelineMapErrorKind.InvalidSegment,
+                                    "导出帧引用了不存在的主片段。",
+                                    frame.Value.SegmentId);
+                            reader.BeginSegment(segment.Id, segment.SourceStart);
+                            activeSegmentId = segment.Id;
+                        }
+
+                        byte[] bgra = reader.FrameAt(frame.Value.SourceTime);
+                        if (needsScale)
+                        {
+                            bgra = BgraScaler.Scale(
+                                bgra,
+                                reader.Width,
+                                reader.Height,
+                                targetWidth,
+                                targetHeight);
+                        }
+
+                        ZoomState zoom = zoomTrack.Evaluate(frame.Value.OutputTime);
+                        if (!zoom.IsIdentity)
+                        {
+                            bgra = BgraZoomRenderer.Apply(
+                                bgra,
+                                targetWidth,
+                                targetHeight,
+                                zoom.Scale,
+                                zoom.Focus);
+                        }
+
+                        if (pointerTrack?.Evaluate(frame.Value.OutputTime)
+                            is { } pointer)
+                        {
+                            PointerSample? adjusted = TransformPointer(
+                                pointer,
+                                zoom);
+                            if (adjusted is not null)
+                            {
+                                CursorRenderer.Draw(
+                                    bgra,
+                                    targetWidth,
+                                    targetHeight,
+                                    adjusted.Value,
+                                    zoom.Scale);
+                            }
+                        }
+
+                        long videoTime = TimestampAtFrame(index, frameRate);
+                        long videoEnd = TimestampAtFrame(index + 1, frameRate);
+                        writer.WriteVideoFrame(bgra, videoTime, videoEnd - videoTime);
+
+                        if (mixer.HasAudio)
+                        {
+                            int sampleStart = AudioSampleAtFrame(index, frameRate);
+                            int sampleEnd = AudioSampleAtFrame(index + 1, frameRate);
+                            int sampleCount = sampleEnd - sampleStart;
+                            if (sampleCount > 0)
+                            {
+                                mixer.FillSamples(
+                                    sampleStart / (double)AudioSampleRate,
+                                    sampleCount,
+                                    audioBuffer);
+                                long audioTime = TimestampAtSample(sampleStart);
+                                long audioEnd = TimestampAtSample(sampleEnd);
+                                writer.WriteAudio(
+                                    audioBuffer,
+                                    sampleCount * ExportMp4Writer.AudioChannels,
+                                    audioTime,
+                                    audioEnd - audioTime);
+                            }
+                        }
+
+                        if (index % 4 == 0 || index == plan.TotalFrames - 1)
+                        {
+                            progress?.Report(new ExportProgress(
+                                (index + 1) / (double)plan.TotalFrames,
+                                index + 1,
+                                plan.TotalFrames));
+                        }
+                    }
+
+                    writtenFrames = writer.FrameCount;
+                    qualityVbr = writer.UsesQualityVbr;
+                    if (writtenFrames == 0)
+                    {
+                        throw new InvalidOperationException("时间线中没有可导出的画面。");
+                    }
+                }
+
+                File.Move(tempPath, fullOutput, overwrite: true);
+                long fileSize = new FileInfo(fullOutput).Length;
+                return new ExportResult(
+                    fullOutput,
+                    targetWidth,
+                    targetHeight,
+                    frameRate,
+                    writtenFrames / (double)frameRate,
+                    writtenFrames,
+                    mixer.HasAudio,
+                    pointerTrack?.HasPointer ?? false,
+                    zoomTrack.HasZoom,
+                    qualityVbr,
+                    videoBitrate,
+                    fileSize);
+            }
+        }
+        catch
+        {
+            TryDelete(tempPath);
+            throw;
+        }
+    }
+
+    private static PointerSample? TransformPointer(
+        PointerSample sample,
+        ZoomState zoom)
+    {
+        if (zoom.IsIdentity)
+        {
+            return sample;
+        }
+
+        ZoomCrop crop = ZoomCrop.For(zoom.Scale, zoom.Focus);
+        NormalizedPoint? location = TransformPoint(sample.Location, crop);
+        if (location is null)
+        {
+            return null;
+        }
+
+        NormalizedPoint? click = sample.ClickLocation is { } clickLocation
+            ? TransformPoint(clickLocation, crop)
+            : null;
+        return new PointerSample(location.Value, click, sample.ClickProgress);
+    }
+
+    private static NormalizedPoint? TransformPoint(
+        NormalizedPoint point,
+        ZoomCrop crop)
+    {
+        if (!crop.Contains(point))
+        {
+            return null;
+        }
+
+        return crop.MapPoint(point);
+    }
+
+    private static long TimestampAtFrame(int frameIndex, int frameRate) =>
+        (long)Math.Round(frameIndex * 10_000_000.0 / frameRate);
+
+    private static int AudioSampleAtFrame(int frameIndex, int frameRate) =>
+        (int)Math.Round(frameIndex * (double)AudioSampleRate / frameRate);
+
+    private static long TimestampAtSample(int sampleIndex) =>
+        (long)Math.Round(sampleIndex * 10_000_000.0 / AudioSampleRate);
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // 清理失败不能掩盖原始导出错误。
+        }
+    }
+}
