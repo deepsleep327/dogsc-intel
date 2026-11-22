@@ -426,7 +426,7 @@ public sealed partial class EditorWindow : Window
                 .OrderBy(clip => clip.StartTime)
                 .ToArray();
             _ = ZoomTrack.Create(next, _map.OutputDuration);
-            if (ZoomClipsEqual(next, _zoomClips))
+            if (ZoomClip.DeepEquals(next, _zoomClips))
             {
                 return false;
             }
@@ -463,56 +463,6 @@ public sealed partial class EditorWindow : Window
         }
 
         return false;
-    }
-
-    /// <summary>
-    /// 缩放片段按值比较。record 默认相等对 Keyframes 列表退化为引用比较，
-    /// 数值未变的提交（拖回原位等）会被误判为变化而入撤销栈。
-    /// </summary>
-    private static bool ZoomClipsEqual(
-        IReadOnlyList<ZoomClip> left,
-        IReadOnlyList<ZoomClip> right)
-    {
-        if (left.Count != right.Count)
-        {
-            return false;
-        }
-
-        for (int index = 0; index < left.Count; index++)
-        {
-            ZoomClip a = left[index];
-            ZoomClip b = right[index];
-            if (a.Id != b.Id
-                || Math.Abs(a.StartTime - b.StartTime) > 1e-9
-                || Math.Abs(a.Duration - b.Duration) > 1e-9
-                || Math.Abs(a.Scale - b.Scale) > 1e-9
-                || Math.Abs(a.FocusX - b.FocusX) > 1e-9
-                || Math.Abs(a.FocusY - b.FocusY) > 1e-9
-                || a.Easing != b.Easing)
-            {
-                return false;
-            }
-
-            IReadOnlyList<ZoomKeyframe> aKeyframes = a.Keyframes ?? [];
-            IReadOnlyList<ZoomKeyframe> bKeyframes = b.Keyframes ?? [];
-            if (aKeyframes.Count != bKeyframes.Count)
-            {
-                return false;
-            }
-
-            for (int keyframe = 0; keyframe < aKeyframes.Count; keyframe++)
-            {
-                if (Math.Abs(aKeyframes[keyframe].Time - bKeyframes[keyframe].Time) > 1e-9
-                    || Math.Abs(aKeyframes[keyframe].Scale - bKeyframes[keyframe].Scale) > 1e-9
-                    || Math.Abs(aKeyframes[keyframe].FocusX - bKeyframes[keyframe].FocusX) > 1e-9
-                    || Math.Abs(aKeyframes[keyframe].FocusY - bKeyframes[keyframe].FocusY) > 1e-9)
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
     }
 
     private void CommitEdit(
