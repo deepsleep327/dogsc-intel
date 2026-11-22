@@ -48,33 +48,48 @@ public sealed class ScreenCaptureEngine : IDisposable
         _crop = crop;
         _frameBuffer = new byte[writer.Width * writer.Height * 4];
 
-        _device = CreateDevice();
-        _context = _device.ImmediateContext;
-        _rtDevice = CreateWinRtDevice(_device);
-        _item = CreateItem(monitor, window, window != IntPtr.Zero);
-
-        _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(
-            _rtDevice,
-            DirectXPixelFormat.B8G8R8A8UIntNormalized,
-            3,
-            _item.Size);
-        _session = _pool.CreateCaptureSession(_item);
-
-        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+        try
         {
-            try { _session.IsCursorCaptureEnabled = false; } catch { /* 部分系统不支持时忽略。 */ }
+            _device = CreateDevice();
+            _context = _device.ImmediateContext;
+            _rtDevice = CreateWinRtDevice(_device);
+            _item = CreateItem(monitor, window, window != IntPtr.Zero);
+
+            _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(
+                _rtDevice,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized,
+                3,
+                _item.Size);
+            _session = _pool.CreateCaptureSession(_item);
+
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+            {
+                try { _session.IsCursorCaptureEnabled = false; } catch { /* 部分系统不支持时忽略。 */ }
+            }
+
+            _session.StartCapture();
+            System.Diagnostics.Debug.WriteLine(
+                $"[capture] 目标尺寸 {_item.Size.Width}×{_item.Size.Height}");
+
+            _captureThread = new Thread(CaptureLoop)
+            {
+                IsBackground = true,
+                Name = "DogSC.Capture",
+            };
+            _captureThread.Start();
         }
-
-        _session.StartCapture();
-        System.Diagnostics.Debug.WriteLine(
-            $"[capture] 目标尺寸 {_item.Size.Width}×{_item.Size.Height}");
-
-        _captureThread = new Thread(CaptureLoop)
+        catch
         {
-            IsBackground = true,
-            Name = "DogSC.Capture",
-        };
-        _captureThread.Start();
+            // 构造中途失败时释放已创建的 D3D/WinRT 对象，不留 GC 兜底的引用。
+            try { _session?.Dispose(); } catch { }
+            _session = null;
+            try { _pool?.Dispose(); } catch { }
+            _pool = null;
+            try { _rtDevice?.Dispose(); } catch { }
+            try { _context?.Dispose(); } catch { }
+            try { _device?.Dispose(); } catch { }
+            throw;
+        }
     }
 
     public long ReceivedFrames => Interlocked.Read(ref _receivedFrames);
@@ -93,7 +108,10 @@ public sealed class ScreenCaptureEngine : IDisposable
             _disposed = true;
         }
 
-        _captureThread.Join(TimeSpan.FromSeconds(2));
+        // 无限期等待采集线程退出：线程可能正阻塞在编码器写入，
+        // 提前 Dispose 会与在途 COM 调用并发（RecordingSession 随后释放 writer）。
+        // 编码器卡顿导致的慢帧由循环自身的异常处理兜底，不会永久挂起。
+        _captureThread.Join();
         try { _session.Dispose(); } catch { }
         try { _pool.Dispose(); } catch { }
     }

@@ -168,13 +168,13 @@ public sealed class RecordingSession : IDisposable
             _stopped = true;
         }
 
-        _clock.Stop();
-        double duration = _clock.ElapsedSeconds;
-        long frameCount = _writer?.FrameCount ?? 0;
-
+        // 先停全部采集轨道与编码引擎，再计量时长与帧数：
+        // 引擎收尾还会写入尾帧，提前停止时钟会让 manifest 时长略小于实际媒体时长。
         try { _engine?.Stop(); } catch { }
         try { _engine?.Dispose(); } catch { }
         _engine = null;
+
+        long frameCount = _writer?.FrameCount ?? 0;
 
         try { _writer?.Dispose(); } catch { }
         _writer = null;
@@ -187,6 +187,9 @@ public sealed class RecordingSession : IDisposable
 
         try { _pointer?.Stop(); } catch { }
         _pointer = null;
+
+        _clock.Stop();
+        double duration = _clock.ElapsedSeconds;
 
         string package = Path.GetFullPath(_options.PackageDirectory);
         RecordingMarker[] markers;

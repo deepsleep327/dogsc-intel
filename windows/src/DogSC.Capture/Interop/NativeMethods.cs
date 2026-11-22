@@ -152,6 +152,18 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     public static extern short GetKeyState(int virtualKey);
 
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int virtualKey);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool PeekMessage(
+        out Msg message,
+        IntPtr hwnd,
+        uint messageFilterMin,
+        uint messageFilterMax,
+        uint removeFlags);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr SetWindowsHookEx(int hookId, HookProc proc, IntPtr module, uint threadId);
 

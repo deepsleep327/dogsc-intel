@@ -261,7 +261,10 @@ public sealed class CanvasComposer
                     continue;
                 }
 
-                double coverage = Math.Clamp(1 - Math.Abs(distance - thickness / 2) / 0.5, 0, 1);
+                // 衰减带覆盖整个 [0, thickness]：带宽随描边宽度伸缩，
+                // 而不是固定 1px 细线悬浮在内容外。
+                double half = Math.Max(thickness / 2, 0.5);
+                double coverage = Math.Clamp(1 - Math.Abs(distance - half) / half, 0, 1);
                 if (coverage <= 0)
                 {
                     continue;

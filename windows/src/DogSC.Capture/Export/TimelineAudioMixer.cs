@@ -185,23 +185,29 @@ public sealed class TimelineAudioMixer : IDisposable
         }
 
         Array.Clear(track.Buffer, 0, requestedSamples);
+        bool seekSucceeded = true;
         try
         {
             track.Reader.CurrentTime = TimeSpan.FromSeconds(Math.Max(sourceStart, 0));
         }
         catch
         {
-            // 音频流不支持定位时保持 0，后续读取按空样本处理。
+            // 定位失败时整个切片按静音处理：继续从旧位置读取会把上一次
+            // 切片遗留的音频错误地混进导出结果。
+            seekSucceeded = false;
         }
 
         int read = 0;
-        try
+        if (seekSucceeded)
         {
-            read = track.Reader.Read(track.Buffer, 0, requestedSamples);
-        }
-        catch
-        {
-            // 读取失败按静音处理，不能中断整段导出。
+            try
+            {
+                read = track.Reader.Read(track.Buffer, 0, requestedSamples);
+            }
+            catch
+            {
+                // 读取失败按静音处理，不能中断整段导出。
+            }
         }
 
         int availableFrames = Math.Max(read / channels, 0);

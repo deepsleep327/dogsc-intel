@@ -46,7 +46,18 @@ public sealed class WavTrackRecorder : IDisposable
     private static WavTrackRecorder StartCore(IWaveIn capture, string outputPath, bool isLoopback)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(outputPath))!);
-        var writer = new WaveFileWriter(outputPath, capture.WaveFormat);
+        WaveFileWriter writer;
+        try
+        {
+            writer = new WaveFileWriter(outputPath, capture.WaveFormat);
+        }
+        catch
+        {
+            // writer 构造失败时 capture 还没人接管，必须就地释放。
+            capture.Dispose();
+            throw;
+        }
+
         var recorder = new WavTrackRecorder(capture, writer)
         {
             Path = outputPath,

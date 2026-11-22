@@ -84,6 +84,9 @@ public sealed class PointerEventRecorder : IDisposable
     private void HookLoop()
     {
         NativeMethods.SetThreadDpiAwarenessContext(NativeMethods.DpiAwarenessPerMonitorV2);
+        // 先创建本线程的消息队列再就绪：Stop 的 WM_QUIT 只有队列存在后才能送达，
+        // 否则极早停止会让线程永久滞留 GetMessage、全局钩子泄漏到进程退出。
+        NativeMethods.PeekMessage(out _, IntPtr.Zero, 0, 0, 0);
         _hookThreadId = NativeMethods.GetCurrentThreadId();
         IntPtr module = NativeMethods.GetModuleHandle(null);
 
@@ -93,7 +96,16 @@ public sealed class PointerEventRecorder : IDisposable
             NativeMethods.WH_KEYBOARD_LL, _keyboardProc, module, 0);
 
         _hooksInstalled = _mouseHook != IntPtr.Zero && _keyboardHook != IntPtr.Zero;
-        _hooksReady.Set();
+        try
+        {
+            _hooksReady.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 构造失败路径已先 Dispose：直接拆钩子退出，不再触碰任何已释放对象。
+            UninstallHooks();
+            return;
+        }
 
         if (!_hooksInstalled)
         {
@@ -106,6 +118,11 @@ public sealed class PointerEventRecorder : IDisposable
             NativeMethods.DispatchMessage(ref message);
         }
 
+        UninstallHooks();
+    }
+
+    private void UninstallHooks()
+    {
         if (_mouseHook != IntPtr.Zero)
         {
             NativeMethods.UnhookWindowsHookEx(_mouseHook);
@@ -238,22 +255,26 @@ public sealed class PointerEventRecorder : IDisposable
         return modifiers;
     }
 
-    private static bool IsDown(int virtualKey) => (NativeMethods.GetKeyState(virtualKey) & 0x8000) != 0;
+    private static bool IsDown(int virtualKey) =>
+        // 低级钩子回调线程不从消息队列取键盘输入，GetKeyState 的同步键状态
+        // 可能停留在线程启动时刻；GetAsyncKeyState 才反映实时按键。
+        (NativeMethods.GetAsyncKeyState(virtualKey) & 0x8000) != 0;
 
     private static bool IsToggled(int virtualKey) => (NativeMethods.GetKeyState(virtualKey) & 1) != 0;
 
     private void WriterLoop()
     {
-        foreach (PointerEventRecord record in _queue.GetConsumingEnumerable())
+        try
         {
-            try
+            foreach (PointerEventRecord record in _queue.GetConsumingEnumerable())
             {
                 _writer.WriteLine(JsonSerializer.Serialize(record, ProjectJson.Options));
             }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
+        }
+        catch
+        {
+            // 队列被提前 Dispose 或写盘失败：指针事件丢失可以接受，
+            // 后台线程的未处理异常则会终止整个进程。
         }
     }
 
@@ -273,9 +294,10 @@ public sealed class PointerEventRecorder : IDisposable
         _hookThread.Join(TimeSpan.FromSeconds(2));
         _queue.CompleteAdding();
         _writerThread.Join(TimeSpan.FromSeconds(3));
-        _writer.Dispose();
-        _queue.Dispose();
-        _hooksReady.Dispose();
+        // WriterLoop 整体有异常兜底，超时后释放不会再击穿未处理异常。
+        try { _writer.Dispose(); } catch { }
+        try { _queue.Dispose(); } catch { }
+        try { _hooksReady.Dispose(); } catch { }
     }
 
     public void Dispose()

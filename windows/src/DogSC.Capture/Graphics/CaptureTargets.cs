@@ -127,7 +127,12 @@ public static class CaptureTargetCatalog
             }
 
             string processName;
-            try { processName = Process.GetProcessById((int)processId).ProcessName; }
+            try
+            {
+                using System.Diagnostics.Process process =
+                    System.Diagnostics.Process.GetProcessById((int)processId);
+                processName = process.ProcessName;
+            }
             catch { processName = string.Empty; }
 
             windows.Add(new WindowTarget(

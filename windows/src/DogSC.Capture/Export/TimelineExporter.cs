@@ -47,6 +47,13 @@ public static class TimelineExporter
         }
 
         string fullOutput = Path.GetFullPath(outputPath);
+        if (!string.Equals(Path.GetExtension(fullOutput), ".mp4", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                "视频导出目前只支持 .mp4 容器。",
+                nameof(outputPath));
+        }
+
         if (string.Equals(fullOutput, videoPath, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("导出文件不能覆盖原始录屏。");
@@ -153,7 +160,8 @@ public static class TimelineExporter
                     ((int)Math.Ceiling(AudioSampleRate / (double)frameRate) + 2) * 2;
                 short[] audioBuffer = new short[audioCapacity];
                 // 区间导出时音频时间戳从 0 重新计起，混音仍按全局输出时间取样。
-                int audioSampleOffset = AudioSampleAtFrame(plan.FirstFrame, frameRate);
+                // 用 long 计量绝对样本号：约 12.4 小时以上的录制 int 会溢出为负。
+                long audioSampleOffset = AudioSampleAtFrame(plan.FirstFrame, frameRate);
 
                 int writtenFrames;
                 bool qualityVbr;
@@ -245,15 +253,15 @@ public static class TimelineExporter
 
                         if (mixer.HasAudio)
                         {
-                            int globalSampleStart = AudioSampleAtFrame(
+                            long globalSampleStart = AudioSampleAtFrame(
                                 plan.FirstFrame + index,
                                 frameRate);
-                            int sampleStart = globalSampleStart - audioSampleOffset;
-                            int sampleEnd = AudioSampleAtFrame(
+                            long sampleStart = globalSampleStart - audioSampleOffset;
+                            long sampleEnd = AudioSampleAtFrame(
                                 plan.FirstFrame + index + 1,
                                 frameRate)
                                 - audioSampleOffset;
-                            int sampleCount = sampleEnd - sampleStart;
+                            int sampleCount = (int)(sampleEnd - sampleStart);
                             if (sampleCount > 0)
                             {
                                 mixer.FillSamples(
@@ -348,10 +356,10 @@ public static class TimelineExporter
     private static long TimestampAtFrame(int frameIndex, int frameRate) =>
         (long)Math.Round(frameIndex * 10_000_000.0 / frameRate);
 
-    private static int AudioSampleAtFrame(int frameIndex, int frameRate) =>
-        (int)Math.Round(frameIndex * (double)AudioSampleRate / frameRate);
+    private static long AudioSampleAtFrame(long frameIndex, int frameRate) =>
+        (long)Math.Round(frameIndex * (double)AudioSampleRate / frameRate);
 
-    private static long TimestampAtSample(int sampleIndex) =>
+    private static long TimestampAtSample(long sampleIndex) =>
         (long)Math.Round(sampleIndex * 10_000_000.0 / AudioSampleRate);
 
     private static void TryDelete(string path)

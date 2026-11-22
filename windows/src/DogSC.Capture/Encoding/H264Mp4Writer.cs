@@ -15,7 +15,17 @@ internal static class MediaFoundationRuntime
         {
             if (_referenceCount++ == 0)
             {
-                MediaFactory.MFStartup(false).CheckError();
+                try
+                {
+                    MediaFactory.MFStartup(false).CheckError();
+                }
+                catch
+                {
+                    // 初始化失败必须回滚计数，否则后续 Acquire 永远跳过初始化，
+                    // 整个进程的录制/导出都不可恢复地失败。
+                    _referenceCount--;
+                    throw;
+                }
             }
         }
     }
@@ -62,7 +72,7 @@ public sealed class H264Mp4Writer : IDisposable
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
 
-            IMFMediaType outputType = MediaFactory.MFCreateMediaType();
+            using IMFMediaType outputType = MediaFactory.MFCreateMediaType();
             outputType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video).CheckError();
             outputType.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.H264).CheckError();
             outputType.Set(MediaTypeAttributeKeys.AvgBitrate, EstimateBitrate(Width, Height, _fps)).CheckError();
@@ -76,7 +86,7 @@ public sealed class H264Mp4Writer : IDisposable
             {
                 _streamIndex = _writer.AddStream(outputType);
 
-                IMFMediaType inputType = MediaFactory.MFCreateMediaType();
+                using IMFMediaType inputType = MediaFactory.MFCreateMediaType();
                 inputType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video).CheckError();
                 inputType.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.Rgb32).CheckError();
                 inputType.Set(MediaTypeAttributeKeys.InterlaceMode, 2u).CheckError();
