@@ -1,4 +1,6 @@
 using DogSC.Core.Editor;
+using DogSC.Core.Project;
+using DogSC.Core.Styling;
 
 namespace DogSC.Capture.Export;
 
@@ -24,18 +26,27 @@ public static class CursorRenderer
         int width,
         int height,
         PointerSample sample,
-        double sizeScale = 1)
+        double zoomScale = 1,
+        CursorAppearance? cursor = null)
     {
         if (width <= 0 || height <= 0 || bgra.Length < width * height * 4)
         {
             return;
         }
 
+        // 静止隐藏：Visible=false 时不绘制箭头与点击反馈。
+        if (!sample.Visible)
+        {
+            return;
+        }
+
+        CursorAppearance options = cursor ?? new CursorAppearance();
         double size = Math.Clamp(
             Math.Min(width, height) / 1080.0 * 22.0
-                * Math.Clamp(sizeScale, 1, ZoomClip.MaximumScale),
+                * Math.Clamp(zoomScale, 1, ZoomClip.MaximumScale)
+                * options.SizeScale,
             12,
-            64);
+            128);
         double scale = size / 20.0;
         double tipX = sample.Location.X * width;
         double tipY = sample.Location.Y * height;
@@ -52,20 +63,28 @@ public static class CursorRenderer
             && sample.ClickProgress is >= 0 and < 1)
         {
             double progress = Math.Clamp(sample.ClickProgress, 0, 1);
-            double centerX = click.X * width;
-            double centerY = click.Y * height;
-            double radius = (7 + 26 * progress) * scale;
-            byte alpha = (byte)Math.Round(210 * (1 - progress));
-            DrawRing(
-                bgra,
-                width,
-                height,
-                centerX,
-                centerY,
-                radius,
-                Math.Max(1.2, 2.2 * scale),
-                (255, 204, 85),
-                alpha);
+            ColorComponents clickColor = options.ClickColor.Components;
+            byte alpha = (byte)Math.Clamp(
+                (int)Math.Round(210 * (1 - progress) * options.ClickOpacity),
+                0,
+                255);
+            double radius = (7 + 26 * progress) * scale * options.ClickSizeScale;
+            if (alpha > 0 && radius > 0)
+            {
+                DrawRing(
+                    bgra,
+                    width,
+                    height,
+                    click.X * width,
+                    click.Y * height,
+                    radius,
+                    Math.Max(1.2, 2.2 * scale),
+                    (
+                        ToByte(clickColor.Red),
+                        ToByte(clickColor.Green),
+                        ToByte(clickColor.Blue)),
+                    alpha);
+            }
         }
 
         FillPolygon(bgra, width, height, points, (255, 255, 255), 255);
@@ -83,6 +102,9 @@ public static class CursorRenderer
                 255);
         }
     }
+
+    private static byte ToByte(double value) =>
+        (byte)Math.Clamp((int)Math.Round(value * 255), 0, 255);
 
     private static void FillPolygon(
         byte[] bgra,

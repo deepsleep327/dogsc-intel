@@ -130,6 +130,68 @@ public class PointerTrackTests
         Assert.Equal(PointerEventKind.RightClick, click.Kind);
     }
 
+    [Fact]
+    public void 静止超过延迟后隐藏光标()
+    {
+        var map = TimelineMap.Create(SourceSequence.CreateFullRecording(), 3);
+        var track = PointerTrack.Create(
+            map,
+            [Move(0.5, 0.2, 0.2), Move(1, 0.4, 0.4)]);
+
+        // 最后一次活动在 1s；1.5s 时静止 0.5s < 1s 延迟，仍可见。
+        PointerSample visible = Assert.IsType<PointerSample>(
+            track.Evaluate(1.5, 0, hideWhenIdle: true, idleDelay: 1));
+        Assert.True(visible.Visible);
+
+        // 2.5s 时静止已超过 1s，隐藏但保留位置。
+        PointerSample hidden = Assert.IsType<PointerSample>(
+            track.Evaluate(2.5, 0, hideWhenIdle: true, idleDelay: 1));
+        Assert.False(hidden.Visible);
+        Assert.Equal(0.4, hidden.Location.X, precision: 5);
+
+        // 未启用静止隐藏时永远可见。
+        PointerSample normal = Assert.IsType<PointerSample>(track.Evaluate(2.5));
+        Assert.True(normal.Visible);
+    }
+
+    [Fact]
+    public void 点击不影响静止隐藏判定()
+    {
+        var map = TimelineMap.Create(SourceSequence.CreateFullRecording(), 3);
+        var track = PointerTrack.Create(
+            map,
+            [
+                Move(0.5, 0.2, 0.2),
+                new PointerEventRecord(
+                    1,
+                    new NormalizedPoint(0.4, 0.4),
+                    PointerEventKind.LeftClick),
+            ]);
+
+        PointerSample sample = Assert.IsType<PointerSample>(
+            track.Evaluate(2.8, 0, hideWhenIdle: true, idleDelay: 1));
+        Assert.False(sample.Visible);
+    }
+
+    [Fact]
+    public void 时间校准让光标提前出现()
+    {
+        var map = TimelineMap.Create(SourceSequence.CreateFullRecording(), 3);
+        var track = PointerTrack.Create(
+            map,
+            [Move(0, 0, 0), Move(2, 1, 1)]);
+
+        // 正偏移 = 光标提前：t=1 采样的是 t=1.5 的位置。
+        PointerSample ahead = Assert.IsType<PointerSample>(
+            track.Evaluate(1, timeOffset: 0.5, hideWhenIdle: false, idleDelay: 1));
+        Assert.Equal(0.75, ahead.Location.X, precision: 5);
+
+        // 负偏移 = 光标延后：t=1 采样的是 t=0.5 的位置。
+        PointerSample behind = Assert.IsType<PointerSample>(
+            track.Evaluate(1, timeOffset: -0.5, hideWhenIdle: false, idleDelay: 1));
+        Assert.Equal(0.25, behind.Location.X, precision: 5);
+    }
+
     private static PointerEventRecord Move(double time, double x, double y) =>
         new(time, new NormalizedPoint(x, y), PointerEventKind.Move);
 }

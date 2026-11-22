@@ -10,7 +10,8 @@ public readonly record struct PointerClick(
 public readonly record struct PointerSample(
     NormalizedPoint Location,
     NormalizedPoint? ClickLocation,
-    double ClickProgress);
+    double ClickProgress,
+    bool Visible = true);
 
 public readonly record struct PointerTrackRange(
     double Start,
@@ -127,14 +128,32 @@ public sealed class PointerTrack
             ]);
     }
 
-    public PointerSample? Evaluate(double outputTime)
+    public PointerSample? Evaluate(double outputTime) =>
+        Evaluate(outputTime, timeOffset: 0, hideWhenIdle: false, idleDelay: 1.2);
+
+    /// <summary>
+    /// 评估某输出时刻的光标。<paramref name="timeOffset"/> 为光标时间校准：
+    /// 正值表示光标相对画面提前出现；<paramref name="hideWhenIdle"/> 在
+    /// 指针静止超过 <paramref name="idleDelay"/> 秒时返回 Visible=false。
+    /// </summary>
+    public PointerSample? Evaluate(
+        double outputTime,
+        double timeOffset,
+        bool hideWhenIdle,
+        double idleDelay)
     {
         if (!double.IsFinite(outputTime))
         {
             return null;
         }
 
-        int index = SegmentIndex(outputTime);
+        double queryTime = outputTime;
+        if (timeOffset != 0 && double.IsFinite(timeOffset))
+        {
+            queryTime = Math.Clamp(outputTime + timeOffset, 0, TrackEnd);
+        }
+
+        int index = SegmentIndex(queryTime);
         if (index < 0)
         {
             return null;
@@ -146,14 +165,14 @@ public sealed class PointerTrack
             return null;
         }
 
-        MappedEvent? current = Interpolate(segment, outputTime);
+        MappedEvent? current = Interpolate(segment, queryTime);
         if (current is null)
         {
             return null;
         }
 
         NormalizedPoint location = current.Value.Location;
-        if (index > 0 && outputTime < segment.OutputStart + BridgeDuration)
+        if (index > 0 && queryTime < segment.OutputStart + BridgeDuration)
         {
             Segment previous = _segments[index - 1];
             if (previous.Events.Count > 0)
@@ -167,7 +186,7 @@ public sealed class PointerTrack
                     if (target is not null)
                     {
                         double progress = Math.Clamp(
-                            (outputTime - segment.OutputStart)
+                            (queryTime - segment.OutputStart)
                                 / (bridgeEnd - segment.OutputStart),
                             0,
                             1);
@@ -186,12 +205,12 @@ public sealed class PointerTrack
         for (int eventIndex = segment.Events.Count - 1; eventIndex >= 0; eventIndex--)
         {
             MappedEvent item = segment.Events[eventIndex];
-            if (item.Time > outputTime)
+            if (item.Time > queryTime)
             {
                 continue;
             }
 
-            double age = outputTime - item.Time;
+            double age = queryTime - item.Time;
             if (age > ClickHighlightDuration)
             {
                 break;
@@ -205,7 +224,48 @@ public sealed class PointerTrack
             }
         }
 
-        return new PointerSample(location, clickLocation, clickProgress);
+        bool visible = true;
+        if (hideWhenIdle
+            && LastEventTimeAtOrBefore(queryTime, index) is { } lastEventTime
+            && queryTime - lastEventTime > idleDelay)
+        {
+            visible = false;
+        }
+
+        return new PointerSample(location, clickLocation, clickProgress, visible);
+    }
+
+    /// <summary>轨迹覆盖的输出时间终点。</summary>
+    public double TrackEnd => _segments.Length == 0 ? 0 : _segments[^1].OutputEnd;
+
+    /// <summary>不晚于 <paramref name="time"/> 的最近一次指针活动时间。</summary>
+    private double? LastEventTimeAtOrBefore(double time, int segmentIndex)
+    {
+        for (int index = segmentIndex; index >= 0; index--)
+        {
+            List<MappedEvent> events = _segments[index].Events;
+            int lower = 0;
+            int upper = events.Count;
+            while (lower < upper)
+            {
+                int middle = lower + (upper - lower) / 2;
+                if (events[middle].Time <= time)
+                {
+                    lower = middle + 1;
+                }
+                else
+                {
+                    upper = middle;
+                }
+            }
+
+            if (lower > 0)
+            {
+                return events[lower - 1].Time;
+            }
+        }
+
+        return null;
     }
 
     private int SegmentIndex(double outputTime)

@@ -175,7 +175,13 @@ public sealed class ExportMp4Writer : IDisposable
         return stream;
     }
 
-    private int AddAudioStream()
+    private int AddAudioStream() => AddAudioStreamTo(_writer);
+
+    /// <summary>
+    /// 给任意 Sink Writer 添加 AAC 输出 + PCM 输入的音频流，
+    /// 导出 MP4 与仅音频导出共用同一套参数。
+    /// </summary>
+    internal static int AddAudioStreamTo(IMFSinkWriter writer)
     {
         using IMFMediaType outputType = MediaFactory.MFCreateMediaType();
         outputType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Audio).CheckError();
@@ -188,7 +194,7 @@ public sealed class ExportMp4Writer : IDisposable
             MediaTypeAttributeKeys.AudioNumChannels,
             (uint)AudioChannels).CheckError();
 
-        int stream = _writer.AddStream(outputType);
+        int stream = writer.AddStream(outputType);
 
         using IMFMediaType inputType = MediaFactory.MFCreateMediaType();
         inputType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Audio).CheckError();
@@ -207,7 +213,7 @@ public sealed class ExportMp4Writer : IDisposable
             MediaTypeAttributeKeys.AudioAvgBytesPerSecond,
             (uint)(AudioSampleRate * AudioChannels * 2)).CheckError();
 
-        _writer.SetInputMediaType(stream, inputType, null!);
+        writer.SetInputMediaType(stream, inputType, null!);
         return stream;
     }
 

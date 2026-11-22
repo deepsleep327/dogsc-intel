@@ -1,6 +1,7 @@
 using DogSC.Core.Editor;
 using DogSC.Core.Export;
 using DogSC.Core.Media;
+using DogSC.Core.Project;
 
 namespace DogSC.Capture.Export;
 
@@ -33,6 +34,7 @@ public static class TimelineExporter
         string sessionDirectory,
         string outputPath,
         ExportSettings? settings = null,
+        ExportTimeRange? range = null,
         IProgress<ExportProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -62,12 +64,51 @@ public static class TimelineExporter
                 project.SourceDuration);
             ExportSettings effective = settings ?? project.ExportSettings;
             int frameRate = Math.Clamp((int)effective.FrameRate, 1, 120);
-            var plan = new ExportPlan(map, frameRate);
+            ExportTimeRange? clampedRange = null;
+            if (range is { } requested)
+            {
+                if (!requested.IsValid)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(range), "导出区间无效。");
+                }
+
+                double start = Math.Clamp(requested.Start, 0, map.OutputDuration);
+                double end = Math.Clamp(requested.End, 0, map.OutputDuration);
+                if (end - start <= TimelineMap.Epsilon)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(range),
+                        "导出区间必须落在时间线内。");
+                }
+
+                clampedRange = new ExportTimeRange(start, end);
+            }
+
+            var plan = clampedRange is { } exportRange
+                ? new ExportPlan(map, frameRate, exportRange.Start, exportRange.End)
+                : new ExportPlan(map, frameRate);
 
             (int sourceWidth, int sourceHeight) =
                 Mp4VideoFrameReader.ProbeDimensions(videoPath);
-            (int targetWidth, int targetHeight) =
+            (int baseWidth, int baseHeight) =
                 effective.ResolveSize(sourceWidth, sourceHeight);
+            CanvasLayout layout = CanvasLayoutSolver.Solve(
+                project.Canvas,
+                sourceWidth,
+                sourceHeight,
+                baseWidth,
+                baseHeight);
+            bool useCanvas = !layout.IsIdentity;
+            int targetWidth = layout.CanvasWidth;
+            int targetHeight = layout.CanvasHeight;
+            int contentWidth = Math.Max(
+                (int)Math.Round(layout.ContentWidth) / 2 * 2,
+                2);
+            int contentHeight = Math.Max(
+                (int)Math.Round(layout.ContentHeight) / 2 * 2,
+                2);
+            int decodeWidth = useCanvas ? contentWidth : targetWidth;
+            int decodeHeight = useCanvas ? contentHeight : targetHeight;
             int videoBitrate = effective.ResolveVideoBitrate(
                 targetWidth,
                 targetHeight,
@@ -78,8 +119,8 @@ public static class TimelineExporter
             {
                 reader = new Mp4VideoFrameReader(
                     videoPath,
-                    targetWidth,
-                    targetHeight);
+                    decodeWidth,
+                    decodeHeight);
             }
             catch
             {
@@ -89,8 +130,8 @@ public static class TimelineExporter
 
             using (reader)
             {
-                bool needsScale = reader.Width != targetWidth
-                    || reader.Height != targetHeight;
+                bool needsScale = reader.Width != decodeWidth
+                    || reader.Height != decodeHeight;
 
                 using var mixer = new TimelineAudioMixer(project, map, directory);
                 IReadOnlyList<PointerEventRecord> pointerEvents =
@@ -101,10 +142,18 @@ public static class TimelineExporter
                 ZoomTrack zoomTrack = ZoomTrack.Create(
                     project.Timeline.ZoomClips,
                     map.OutputDuration);
+                CanvasComposer? composer = useCanvas
+                    ? new CanvasComposer(layout, project.Canvas)
+                    : null;
+                byte[]? canvasBuffer = composer is not null
+                    ? new byte[targetWidth * targetHeight * 4]
+                    : null;
 
                 int audioCapacity =
                     ((int)Math.Ceiling(AudioSampleRate / (double)frameRate) + 2) * 2;
                 short[] audioBuffer = new short[audioCapacity];
+                // 区间导出时音频时间戳从 0 重新计起，混音仍按全局输出时间取样。
+                int audioSampleOffset = AudioSampleAtFrame(plan.FirstFrame, frameRate);
 
                 int writtenFrames;
                 bool qualityVbr;
@@ -147,8 +196,8 @@ public static class TimelineExporter
                                 bgra,
                                 reader.Width,
                                 reader.Height,
-                                targetWidth,
-                                targetHeight);
+                                decodeWidth,
+                                decodeHeight);
                         }
 
                         ZoomState zoom = zoomTrack.Evaluate(frame.Value.OutputTime);
@@ -156,27 +205,38 @@ public static class TimelineExporter
                         {
                             bgra = BgraZoomRenderer.Apply(
                                 bgra,
-                                targetWidth,
-                                targetHeight,
+                                decodeWidth,
+                                decodeHeight,
                                 zoom.Scale,
                                 zoom.Focus);
                         }
 
-                        if (pointerTrack?.Evaluate(frame.Value.OutputTime)
-                            is { } pointer)
+                        if (pointerTrack is not null
+                            && pointerTrack.Evaluate(
+                                frame.Value.OutputTime,
+                                project.Cursor.TimeOffsetSeconds,
+                                project.Cursor.HideWhenIdle,
+                                project.Cursor.IdleDelay) is { } pointer
+                            && TransformPointer(pointer, zoom) is { } adjusted)
                         {
-                            PointerSample? adjusted = TransformPointer(
-                                pointer,
-                                zoom);
-                            if (adjusted is not null)
-                            {
-                                CursorRenderer.Draw(
-                                    bgra,
-                                    targetWidth,
-                                    targetHeight,
-                                    adjusted.Value,
-                                    zoom.Scale);
-                            }
+                            // 画布模式下光标画在内容帧上，随圆角一起裁切。
+                            CursorRenderer.Draw(
+                                bgra,
+                                decodeWidth,
+                                decodeHeight,
+                                adjusted,
+                                zoom.Scale,
+                                project.Cursor);
+                        }
+
+                        if (composer is not null)
+                        {
+                            composer.ComposeInto(
+                                bgra,
+                                decodeWidth,
+                                decodeHeight,
+                                canvasBuffer!);
+                            bgra = canvasBuffer!;
                         }
 
                         long videoTime = TimestampAtFrame(index, frameRate);
@@ -185,13 +245,19 @@ public static class TimelineExporter
 
                         if (mixer.HasAudio)
                         {
-                            int sampleStart = AudioSampleAtFrame(index, frameRate);
-                            int sampleEnd = AudioSampleAtFrame(index + 1, frameRate);
+                            int globalSampleStart = AudioSampleAtFrame(
+                                plan.FirstFrame + index,
+                                frameRate);
+                            int sampleStart = globalSampleStart - audioSampleOffset;
+                            int sampleEnd = AudioSampleAtFrame(
+                                plan.FirstFrame + index + 1,
+                                frameRate)
+                                - audioSampleOffset;
                             int sampleCount = sampleEnd - sampleStart;
                             if (sampleCount > 0)
                             {
                                 mixer.FillSamples(
-                                    sampleStart / (double)AudioSampleRate,
+                                    globalSampleStart / (double)AudioSampleRate,
                                     sampleCount,
                                     audioBuffer);
                                 long audioTime = TimestampAtSample(sampleStart);
