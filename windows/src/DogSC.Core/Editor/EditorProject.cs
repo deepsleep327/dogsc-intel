@@ -59,7 +59,7 @@ public sealed record EditorProject
     public ProjectTimeline Timeline { get; init; }
 
     [JsonPropertyName("recordingMarkers")]
-    public IReadOnlyList<RecordingMarker> RecordingMarkers { get; }
+    public IReadOnlyList<RecordingMarker> RecordingMarkers { get; init; }
 
     [JsonPropertyName("exportSettings")]
     public ExportSettings ExportSettings { get; init; }
@@ -110,6 +110,10 @@ public sealed record EditorProject
 
     public EditorProject WithExportSettings(ExportSettings settings) =>
         this with { ExportSettings = settings };
+
+    /// <summary>写入录制标记集合（编辑器内新增或删除标记）。</summary>
+    public EditorProject WithRecordingMarkers(IReadOnlyList<RecordingMarker> markers) =>
+        this with { RecordingMarkers = markers };
 
     public EditorProject WithCanvas(CanvasAppearance canvas) =>
         this with { Canvas = canvas };

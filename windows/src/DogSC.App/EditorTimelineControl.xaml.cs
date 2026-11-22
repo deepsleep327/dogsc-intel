@@ -12,9 +12,15 @@ using Windows.UI;
 
 namespace DogSC.App;
 
+/// <summary>主轨片段的缩略图组，由窗口在后台解码后在 UI 线程提交。</summary>
+public sealed record SegmentThumbnails(
+    Guid SegmentId,
+    IReadOnlyList<Microsoft.UI.Xaml.Media.Imaging.BitmapImage> Frames);
+
 /// <summary>
-/// 多轨时间线：标尺、主录屏片段、系统声音、麦克风与标记。
-/// 控件只负责绘制和手势识别，所有编辑决策通过事件交回窗口提交。
+/// 多轨时间线：标尺、主录屏片段（含缩略图与拖拽重排）、音频切片（含波形）、
+/// 缩放片段、指针轨与标记。控件只负责绘制和手势识别，
+/// 所有编辑决策通过事件交回窗口提交。
 /// </summary>
 public sealed partial class EditorTimelineControl : UserControl
 {
@@ -45,6 +51,10 @@ public sealed partial class EditorTimelineControl : UserControl
     private IReadOnlyList<TimelineMediaSlice> _microphone = [];
     private IReadOnlyList<RecordingMarker> _markers = [];
     private IReadOnlyList<ZoomClip> _zoomClips = [];
+    private IReadOnlyList<SegmentThumbnails> _thumbnails = [];
+    private float[]? _systemAudioPeaks;
+    private float[]? _microphonePeaks;
+    private double _waveformSourceDuration;
     private Guid? _selectedZoomId;
     private PointerTrack? _pointerTrack;
     private bool _hasSystemAudio;
@@ -60,6 +70,10 @@ public sealed partial class EditorTimelineControl : UserControl
     private bool _trimLeft;
     private Guid _trimSegmentId;
     private double? _trimTime;
+
+    private Guid _reorderSegmentId;
+    private double _reorderStartX;
+    private double _reorderTime;
 
     private Guid _zoomDragId;
     private double _zoomDragStart;
@@ -88,6 +102,9 @@ public sealed partial class EditorTimelineControl : UserControl
 
     /// <summary>缩放片段 ID、新的起点、新的时长。</summary>
     public event Action<Guid, double, double>? ZoomCommitRequested;
+
+    /// <summary>拖拽重排提交：片段 ID 与释放位置的输出时间。</summary>
+    public event Action<Guid, double>? ReorderCommitted;
 
     public double Duration => _map?.OutputDuration ?? 0;
 
@@ -128,6 +145,27 @@ public sealed partial class EditorTimelineControl : UserControl
         }
 
         _playhead = Math.Clamp(_playhead, 0, Duration);
+        RenderAll();
+    }
+
+    /// <summary>提交主轨片段缩略图（由窗口在后台解码生成）。</summary>
+    public void SetThumbnails(IReadOnlyList<SegmentThumbnails> thumbnails)
+    {
+        _thumbnails = thumbnails;
+        RenderAll();
+    }
+
+    /// <summary>
+    /// 提交音频波形峰值：按源素材时长均匀分桶的最大振幅（0–1）。
+    /// </summary>
+    public void SetWaveforms(
+        float[]? systemAudioPeaks,
+        float[]? microphonePeaks,
+        double sourceDuration)
+    {
+        _systemAudioPeaks = systemAudioPeaks;
+        _microphonePeaks = microphonePeaks;
+        _waveformSourceDuration = sourceDuration;
         RenderAll();
     }
 
@@ -315,12 +353,14 @@ public sealed partial class EditorTimelineControl : UserControl
             _systemAudio,
             SystemAudioTop,
             Color.FromArgb(0xFF, 0x37, 0xC2, 0xA0),
-            _hasSystemAudio ? "音频已全部删除" : "未录制系统声音");
+            _hasSystemAudio ? "音频已全部删除" : "未录制系统声音",
+            _systemAudioPeaks);
         DrawAudioSlices(
             _microphone,
             MicrophoneTop,
             Color.FromArgb(0xFF, 0xE0, 0xA2, 0x3A),
-            _hasMicrophone ? "音频已全部删除" : "未录制麦克风");
+            _hasMicrophone ? "音频已全部删除" : "未录制麦克风",
+            _microphonePeaks);
         DrawScreenClips();
         DrawZoomTrack();
         DrawPointerTrack();
@@ -420,13 +460,18 @@ public sealed partial class EditorTimelineControl : UserControl
 
             double x = start * _pps;
             bool selected = segment.Id == _selectedId;
+            IReadOnlyList<Microsoft.UI.Xaml.Media.Imaging.BitmapImage>? frames =
+                _thumbnails.FirstOrDefault(item => item.SegmentId == segment.Id)?.Frames;
+            bool hasThumbnails = frames is { Count: > 0 };
             var clip = new Rectangle
             {
                 Width = width,
                 Height = ScreenHeight - 16,
                 RadiusX = 6,
                 RadiusY = 6,
-                Fill = selected ? Brush(53, 80, 122) : Brush(38, 51, 76),
+                Fill = selected
+                    ? Brush(53, 80, 122, hasThumbnails ? (byte)150 : (byte)255)
+                    : Brush(38, 51, 76, hasThumbnails ? (byte)110 : (byte)255),
                 Stroke = selected ? Brush(110, 160, 255) : Brush(68, 94, 136),
                 StrokeThickness = selected ? 1.6 : 1,
             };
@@ -437,6 +482,11 @@ public sealed partial class EditorTimelineControl : UserControl
                 clip,
                 $"源 {FormatDuration(segment.SourceStart)} – {FormatDuration(segment.SourceEnd)}"
                 + $" · {segment.PlaybackRate:0.##}×");
+
+            if (hasThumbnails && frames is not null)
+            {
+                DrawThumbnailStrip(frames, x, width, segment.PlaybackRate);
+            }
 
             if (width > 52)
             {
@@ -489,13 +539,66 @@ public sealed partial class EditorTimelineControl : UserControl
                     0);
             }
         }
+
+        // 拖拽重排幻影：跟随释放位置的目标槽位。
+        if (_isDragging
+            && _dragMode == DragMode.Reorder
+            && _map?.SegmentForId(_reorderSegmentId) is { } dragging
+            && Math.Abs(_reorderTime * _pps - _reorderStartX) > 8)
+        {
+            double dragWidth = Math.Max(dragging.OutputDuration * _pps, 2);
+            double ghostX = Math.Clamp(
+                _reorderTime * _pps - dragWidth / 2,
+                0,
+                Math.Max(Duration * _pps - dragWidth, 0));
+            AddRectangle(
+                ghostX,
+                ScreenTop + 8,
+                dragWidth,
+                ScreenHeight - 16,
+                Brush(96, 165, 250, 90),
+                Brush(147, 197, 253, 200),
+                1.4,
+                6);
+        }
+    }
+
+    /// <summary>在主轨片段内铺满缩略图胶片：每个缩略图占一个均匀插槽。</summary>
+    private void DrawThumbnailStrip(
+        IReadOnlyList<Microsoft.UI.Xaml.Media.Imaging.BitmapImage> frames,
+        double clipX,
+        double clipWidth,
+        double playbackRate)
+    {
+        _ = playbackRate;
+        if (frames.Count == 0 || clipWidth <= 4)
+        {
+            return;
+        }
+
+        double slot = clipWidth / frames.Count;
+        double tileHeight = ScreenHeight - 16;
+        for (int index = 0; index < frames.Count; index++)
+        {
+            var image = new Image
+            {
+                Source = frames[index],
+                Width = Math.Max(slot, 1),
+                Height = tileHeight,
+                Stretch = Stretch.Fill,
+            };
+            Canvas.SetLeft(image, clipX + index * slot);
+            Canvas.SetTop(image, ScreenTop + 8);
+            Surface.Children.Add(image);
+        }
     }
 
     private void DrawAudioSlices(
         IReadOnlyList<TimelineMediaSlice> slices,
         double top,
         Color color,
-        string emptyText)
+        string emptyText,
+        float[]? peaks = null)
     {
         if (slices.Count == 0)
         {
@@ -521,10 +624,15 @@ public sealed partial class EditorTimelineControl : UserControl
                 top + 7,
                 width,
                 AudioHeight - 14,
-                Brush(color, 190),
+                peaks is null ? Brush(color, 190) : Brush(color, 120),
                 Brush(color, 255),
                 1,
                 5);
+
+            if (peaks is not null && _waveformSourceDuration > 0 && width > 6)
+            {
+                DrawWaveform(slice, x, width, top, color, peaks);
+            }
 
             if (width > 78)
             {
@@ -541,6 +649,51 @@ public sealed partial class EditorTimelineControl : UserControl
                 Canvas.SetTop(label, top + 13);
                 Surface.Children.Add(label);
             }
+        }
+    }
+
+    /// <summary>按切片源区间取样峰值，在切片内部画振幅条。</summary>
+    private void DrawWaveform(
+        TimelineMediaSlice slice,
+        double x,
+        double width,
+        double top,
+        Color color,
+        float[] peaks)
+    {
+        int bars = (int)Math.Clamp(width / 3, 6, 240);
+        double midY = top + AudioHeight / 2.0;
+        double amplitude = AudioHeight / 2.0 - 6;
+        var stroke = Brush(color, 220);
+        for (int index = 0; index < bars; index++)
+        {
+            double outputTime = slice.OutputStart
+                + (index + 0.5) * slice.Duration / bars;
+            double sourceTime = slice.SourceStart
+                + (outputTime - slice.OutputStart) * slice.SourceTimeScale;
+            int bucket = (int)(sourceTime / _waveformSourceDuration * peaks.Length);
+            if (bucket < 0 || bucket >= peaks.Length)
+            {
+                continue;
+            }
+
+            float level = Math.Clamp(peaks[bucket], 0, 1);
+            if (level <= 0.004)
+            {
+                continue;
+            }
+
+            double barX = x + (index + 0.5) * width / bars;
+            double halfSpan = amplitude * level;
+            Surface.Children.Add(new Line
+            {
+                X1 = barX,
+                X2 = barX,
+                Y1 = midY - halfSpan,
+                Y2 = midY + halfSpan,
+                Stroke = stroke,
+                StrokeThickness = 1.4,
+            });
         }
     }
 
@@ -986,11 +1139,13 @@ public sealed partial class EditorTimelineControl : UserControl
                     else
                     {
                         Select(segment.Id);
+                        BeginReorder(segment.Id, x);
                     }
                 }
                 else
                 {
                     Select(segment.Id);
+                    BeginReorder(segment.Id, x);
                 }
             }
             else
@@ -1043,6 +1198,11 @@ public sealed partial class EditorTimelineControl : UserControl
             _trimTime = SnapTime(XToTime(position.X), _trimSegmentId);
             RenderAll();
         }
+        else if (_dragMode == DragMode.Reorder)
+        {
+            _reorderTime = SnapTime(XToTime(position.X));
+            RenderAll();
+        }
         else if (_dragMode is DragMode.ZoomCreate
             or DragMode.ZoomMove
             or DragMode.ZoomTrim)
@@ -1063,6 +1223,15 @@ public sealed partial class EditorTimelineControl : UserControl
         if (_dragMode == DragMode.Trim && _trimTime is { } time)
         {
             TrimCommitted?.Invoke(_trimSegmentId, _trimLeft, time);
+        }
+        else if (_dragMode == DragMode.Reorder)
+        {
+            // 只有真正拖出一段距离才视为重排，否则保留单纯的选中语义。
+            bool moved = Math.Abs(_reorderTime * _pps - _reorderStartX) > 8;
+            if (moved)
+            {
+                ReorderCommitted?.Invoke(_reorderSegmentId, _reorderTime);
+            }
         }
         else if (_dragMode == DragMode.ZoomCreate)
         {
@@ -1195,6 +1364,19 @@ public sealed partial class EditorTimelineControl : UserControl
         _trimLeft = leftEdge;
         _trimTime = SnapTime(XToTime(x), segmentId);
         RenderAll();
+    }
+
+    private void BeginReorder(Guid segmentId, double x)
+    {
+        if (_map is null || _map.Segments.Count <= 1)
+        {
+            return;
+        }
+
+        _dragMode = DragMode.Reorder;
+        _reorderSegmentId = segmentId;
+        _reorderStartX = x;
+        _reorderTime = XToTime(x);
     }
 
     private void BeginZoomGesture(double x)
@@ -1390,6 +1572,7 @@ public sealed partial class EditorTimelineControl : UserControl
         None,
         Scrub,
         Trim,
+        Reorder,
         ZoomCreate,
         ZoomMove,
         ZoomTrim,

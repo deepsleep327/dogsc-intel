@@ -28,9 +28,8 @@ public readonly record struct CanvasLayout(
 
 /// <summary>
 /// 把画布外观与目标分辨率解析成具体布局。
-/// 画布短边沿用导出分辨率预设的短边：
-/// 固定比例按比例换算另一边，内容在「画布减去留白」的区域内等比适配并居中，
-/// 空隙由背景填充；自适应比例保持内容与源画面完全同比例（画布随留白扩展）。
+/// 预设短边决定内容尺寸：固定比例按比例换算画布并在留白区域内信箱化内容，
+/// 空隙由背景填充；自适应比例下内容保持预设尺寸，画布随留白向四周扩展。
 /// </summary>
 public static class CanvasLayoutSolver
 {
@@ -58,19 +57,17 @@ public static class CanvasLayoutSolver
         }
         else if (appearance.Ratio == CanvasAspectRatio.Adaptive)
         {
-            // 自适应 + 留白：内容保持源比例，画布由内容与四周留白共同决定。
+            // 自适应 + 留白：内容保持预设尺寸，画布由内容与四周留白共同决定。
             if (sourceRatio >= 1)
             {
-                canvasHeight = baseH;
-                double adaptiveContentHeight = canvasHeight - padding * 2;
-                double adaptiveContentWidth = adaptiveContentHeight * sourceRatio;
+                double adaptiveContentWidth = baseH * sourceRatio;
                 canvasWidth = Math.Max(Even(adaptiveContentWidth + padding * 2), 2);
+                canvasHeight = Math.Max(Even(baseH + padding * 2), 2);
             }
             else
             {
-                canvasWidth = baseW;
-                double adaptiveContentWidth = canvasWidth - padding * 2;
-                double adaptiveContentHeight = adaptiveContentWidth / sourceRatio;
+                double adaptiveContentHeight = baseW / sourceRatio;
+                canvasWidth = Math.Max(Even(baseW + padding * 2), 2);
                 canvasHeight = Math.Max(Even(adaptiveContentHeight + padding * 2), 2);
             }
         }

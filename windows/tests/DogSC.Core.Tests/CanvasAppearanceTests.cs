@@ -60,19 +60,19 @@ public class CanvasAppearanceTests
     }
 
     [Fact]
-    public void 留白按画布短边换算并收缩内容区()
+    public void 留白扩展画布并保持内容尺寸()
     {
         var appearance = new CanvasAppearance(padding: 0.05);
 
         CanvasLayout layout = CanvasLayoutSolver.Solve(appearance, 1920, 1080, 1920, 1080);
 
-        // 自适应比例：画布随留白扩展，内容保持源比例，不出现背景条。
-        Assert.Equal(1836, layout.CanvasWidth);
-        Assert.Equal(1080, layout.CanvasHeight);
+        // 自适应比例：内容保持 1920×1080，画布向四周扩展 54px 留白。
+        Assert.Equal(1920 + 108, layout.CanvasWidth);
+        Assert.Equal(1080 + 108, layout.CanvasHeight);
         Assert.Equal(54, layout.ContentX, precision: 2);
         Assert.Equal(54, layout.ContentY, precision: 2);
-        Assert.Equal(1728, layout.ContentWidth, precision: 2);
-        Assert.Equal(972, layout.ContentHeight, precision: 2);
+        Assert.Equal(1920, layout.ContentWidth, precision: 2);
+        Assert.Equal(1080, layout.ContentHeight, precision: 2);
     }
 
     [Fact]
@@ -84,11 +84,13 @@ public class CanvasAppearanceTests
 
         CanvasLayout layout = CanvasLayoutSolver.Solve(appearance, 1920, 1080, 1920, 1080);
 
-        // 正方形画布内 16:9 内容上下信箱化，空隙为背景。
+        // 正方形画布 1080×1080，内容缩进 54px 留白区域并信箱化，空隙为背景。
+        Assert.Equal(1080, layout.CanvasWidth);
+        Assert.Equal(1080, layout.CanvasHeight);
         Assert.Equal(972, layout.ContentWidth, precision: 2);
-        Assert.Equal(546.75, layout.ContentHeight, precision: 2);
+        Assert.Equal(972 / (16.0 / 9), layout.ContentHeight, precision: 2);
         Assert.Equal(54, layout.ContentX, precision: 2);
-        Assert.Equal((972 - layout.ContentHeight) / 2 + 54, layout.ContentY, precision: 2);
+        Assert.Equal(54 + (972 - layout.ContentHeight) / 2, layout.ContentY, precision: 2);
     }
 
     [Fact]

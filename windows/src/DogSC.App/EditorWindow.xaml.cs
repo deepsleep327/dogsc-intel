@@ -1,11 +1,14 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using DogSC.Capture.Editor;
 using DogSC.Capture.Export;
 using DogSC.Core.Editor;
 using DogSC.Core.Export;
 using DogSC.Core.Media;
 using DogSC.Core.Project;
+using DogSC.Core.Serialization;
+using DogSC.Core.Styling;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -34,10 +37,16 @@ public sealed partial class EditorWindow : Window
     private static readonly ZoomEasing[] EasingOptions =
     [
         ZoomEasing.Smooth,
+        ZoomEasing.Spring,
+        ZoomEasing.Quintic,
+        ZoomEasing.Cubic,
+        ZoomEasing.Quadratic,
         ZoomEasing.Linear,
         ZoomEasing.EaseIn,
         ZoomEasing.EaseOut,
     ];
+
+    private const string ZoomClipboardFormat = "dogsc-zoom-clips-v1";
 
     private const double ZoomKeyframeTolerance = 0.12;
 
@@ -190,12 +199,15 @@ public sealed partial class EditorWindow : Window
             Timeline.SeekRequested += TimelineSeekRequested;
             Timeline.SelectionChanged += TimelineSelectionChanged;
             Timeline.TrimCommitted += TimelineTrimCommitted;
+            Timeline.ReorderCommitted += TimelineReorderCommitted;
             Timeline.ZoomSelectionChanged += TimelineZoomSelectionChanged;
             Timeline.ZoomCreateRequested += TimelineZoomCreateRequested;
             Timeline.ZoomCommitRequested += TimelineZoomCommitRequested;
 
             RefreshTimeline();
             SetupMedia();
+            ScheduleThumbnailRefresh();
+            ScheduleWaveformLoad();
             SeekTo(0);
             UpdateControls();
             SetStatus("已打开录制 · 拖动片段两端裁切");
@@ -327,6 +339,7 @@ public sealed partial class EditorWindow : Window
         MarkerSummary.Text = $"标记 {_project.RecordingMarkers.Count}";
         UpdateTimeText();
         UpdatePreviewZoom();
+        ScheduleThumbnailRefresh();
     }
 
     private List<TimelineMediaSlice> CreateAudioSlices(EditorMediaReference? reference)
@@ -1032,6 +1045,10 @@ public sealed partial class EditorWindow : Window
     private static string EasingLabel(ZoomEasing easing) => easing switch
     {
         ZoomEasing.Linear => "线性",
+        ZoomEasing.Quadratic => "二次",
+        ZoomEasing.Cubic => "三次",
+        ZoomEasing.Quintic => "五次",
+        ZoomEasing.Spring => "弹簧",
         ZoomEasing.EaseIn => "缓入",
         ZoomEasing.EaseOut => "缓出",
         _ => "平滑",
@@ -1383,6 +1400,25 @@ public sealed partial class EditorWindow : Window
         AddAccelerator(VirtualKey.S, VirtualKeyModifiers.Control, SaveNow);
         AddAccelerator(VirtualKey.Space, VirtualKeyModifiers.None, TogglePlayback);
         AddAccelerator(VirtualKey.Delete, VirtualKeyModifiers.None, DeleteSelected);
+        AddAccelerator(VirtualKey.C, VirtualKeyModifiers.Control, CopySelectedZoom);
+        AddAccelerator(
+            VirtualKey.V,
+            VirtualKeyModifiers.Control,
+            () => PasteZoomClips(propertiesOnly: false));
+        AddAccelerator(
+            VirtualKey.V,
+            VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+            () => PasteZoomClips(propertiesOnly: true));
+        AddAccelerator(VirtualKey.Left, VirtualKeyModifiers.None, () => StepFrames(-1));
+        AddAccelerator(VirtualKey.Right, VirtualKeyModifiers.None, () => StepFrames(1));
+        AddAccelerator(
+            VirtualKey.Left,
+            VirtualKeyModifiers.Shift,
+            () => StepFrames(-5));
+        AddAccelerator(
+            VirtualKey.Right,
+            VirtualKeyModifiers.Shift,
+            () => StepFrames(5));
     }
 
     private void AddAccelerator(
@@ -1779,6 +1815,787 @@ public sealed partial class EditorWindow : Window
 
     private void ZoomOutClick(object sender, RoutedEventArgs e) => Timeline.ZoomOut();
 
+    // ---------- 自动跟随 ----------
+
+    private void AutoFollowClick(object sender, RoutedEventArgs e)
+    {
+        if (_map is null || _project is null)
+        {
+            return;
+        }
+
+        if (_pointerEvents.Count == 0)
+        {
+            SetStatus("这次录制没有指针事件，无法生成自动跟随");
+            return;
+        }
+
+        if (ApplyZoomEdit(
+                () => AutoZoomPlanner.Plan(_map, _pointerEvents),
+                "已按点击生成自动跟随包络 · 可继续手动微调"))
+        {
+            _selectedZoomId = null;
+            Timeline.SetZoomSelection(null);
+            UpdatePreviewZoom();
+        }
+    }
+
+    // ---------- 编辑器内标记增删 ----------
+
+    private void AddMarkerClick(object sender, RoutedEventArgs e) => AddMarkerAtPlayhead();
+
+    private void DeleteMarkerClick(object sender, RoutedEventArgs e) => DeleteMarkerAtPlayhead();
+
+    private void AddMarkerAtPlayhead()
+    {
+        if (_project is null || _map is null || _exporting)
+        {
+            return;
+        }
+
+        double sourceTime = _map.SourceTimeAt(_playhead)
+            ?? _map.Segments[^1].SourceEnd;
+        int nextNumber = _project.RecordingMarkers.Count == 0
+            ? 1
+            : _project.RecordingMarkers.Max(marker => marker.Number) + 1;
+        var marker = new RecordingMarker(Guid.NewGuid(), sourceTime, nextNumber);
+        _project = _project.WithRecordingMarkers(
+        [
+            .. _project.RecordingMarkers,
+            marker,
+        ]);
+        RefreshTimeline();
+        UpdateControls();
+        ScheduleSave();
+        SetStatus($"已在 {FormatClock(_playhead)} 添加标记 {marker.Number}");
+    }
+
+    private void DeleteMarkerAtPlayhead()
+    {
+        if (_project is null || _map is null || _exporting)
+        {
+            return;
+        }
+
+        const double tolerance = 0.35;
+        RecordingMarker? target = null;
+        double bestDistance = tolerance;
+        foreach (RecordingMarker marker in _project.RecordingMarkers)
+        {
+            if (_map.OutputTimeForSourceTime(marker.SourceTime) is not { } outputTime)
+            {
+                continue;
+            }
+
+            double distance = Math.Abs(outputTime - _playhead);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                target = marker;
+            }
+        }
+
+        if (target is null)
+        {
+            SetStatus("播放头附近没有标记");
+            return;
+        }
+
+        _project = _project.WithRecordingMarkers(
+            _project.RecordingMarkers
+                .Where(marker => marker.Id != target.Id)
+                .ToList());
+        RefreshTimeline();
+        UpdateControls();
+        ScheduleSave();
+        SetStatus($"已删除标记 {target.Number}");
+    }
+
+    // ---------- 逐帧步进 ----------
+
+    private void StepFrames(int count)
+    {
+        if (_map is null || _exporting || _project is null)
+        {
+            return;
+        }
+
+        if (_isPlaying)
+        {
+            PausePlayback();
+        }
+
+        int frameRate = Math.Max((int)_project.Capture.CaptureFrameRate, 1);
+        SeekTo(_playhead + count / (double)frameRate);
+    }
+
+    // ---------- 缩放片段复制粘贴 ----------
+
+    private void CopySelectedZoom()
+    {
+        ZoomClip? clip = SelectedZoomClip;
+        if (clip is null)
+        {
+            SetStatus("请先选中要复制的缩放片段");
+            return;
+        }
+
+        var payload = new ZoomClipboardPayload(
+            ZoomClipboardFormat,
+            [clip]);
+        try
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(JsonSerializer.Serialize(
+                payload,
+                ProjectJson.IndentedOptions));
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+            SetStatus($"已复制缩放片段 {clip.Scale:0.##}×（Ctrl+V 粘贴 · Ctrl+Shift+V 仅粘贴属性）");
+        }
+        catch (Exception exception)
+        {
+            SetStatus($"复制失败：{exception.Message}");
+        }
+    }
+
+    private async void PasteZoomClips(bool propertiesOnly)
+    {
+        try
+        {
+            Windows.ApplicationModel.DataTransfer.DataPackageView view =
+                Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+            if (!view.Contains(
+                    Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+            {
+                SetStatus("剪贴板里没有缩放片段");
+                return;
+            }
+
+            string text = await view.GetTextAsync();
+            ZoomClipboardPayload? payload = JsonSerializer.Deserialize<ZoomClipboardPayload>(
+                text,
+                ProjectJson.Options);
+            if (payload?.Format != ZoomClipboardFormat
+                || payload.Clips.Count == 0)
+            {
+                SetStatus("剪贴板里没有缩放片段");
+                return;
+            }
+
+            ZoomClip source = payload.Clips[0];
+            if (propertiesOnly)
+            {
+                ZoomClip? target = SelectedZoomClip;
+                if (target is null)
+                {
+                    SetStatus("请先选中要粘贴属性的缩放片段");
+                    return;
+                }
+
+                UpdateSelectedZoomClip(
+                    target with
+                    {
+                        Scale = source.Scale,
+                        Easing = source.Easing,
+                        FocusX = source.FocusX,
+                        FocusY = source.FocusY,
+                    },
+                    "已粘贴缩放属性");
+                return;
+            }
+
+            if (_map is null)
+            {
+                return;
+            }
+
+            // 粘贴到播放头：整组片段按播放头对齐，保留相对时序。
+            double offset = _playhead - source.StartTime;
+            var pasted = payload.Clips
+                .Select(clip => clip with
+                {
+                    Id = Guid.NewGuid(),
+                    StartTime = Math.Clamp(clip.StartTime + offset, 0, _map.OutputDuration),
+                })
+                .ToList();
+            ApplyZoomEdit(
+                () => [.. _zoomClips, .. pasted],
+                "已粘贴缩放片段",
+                pasted[0].Id);
+        }
+        catch (Exception exception)
+        {
+            SetStatus($"粘贴失败：{exception.Message}");
+        }
+    }
+
+    private sealed record ZoomClipboardPayload(
+        string Format,
+        IReadOnlyList<ZoomClip> Clips);
+
+    // ---------- 画面外观设置 ----------
+
+    private async void CanvasSettingsClick(object sender, RoutedEventArgs e)
+    {
+        if (_exporting || _project is null)
+        {
+            return;
+        }
+
+        CanvasAppearance current = _project.Canvas;
+        List<CanvasAspectRatio> ratios = [.. CanvasAspectRatioValues.All];
+        var ratioBox = new ComboBox
+        {
+            ItemsSource = ratios.Select(item => item.ToRawValue()).ToList(),
+            SelectedIndex = Math.Max(ratios.IndexOf(current.Ratio), 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var customRatioBox = new TextBox
+        {
+            Header = "自定义比例（宽/高，0.1–10）",
+            Text = current.CustomRatio?.ToString("0.##") ?? "",
+            PlaceholderText = "如 1.85",
+            IsEnabled = current.Ratio == CanvasAspectRatio.Custom,
+        };
+        var paddingSlider = CreateSlider(
+            "留白边距（% 画布短边）",
+            current.PaddingFraction * 100,
+            0,
+            40,
+            1);
+        var backgroundBox = new TextBox
+        {
+            Header = "背景颜色（#RRGGBB）",
+            Text = current.Background.HexString,
+        };
+        var cornerSlider = CreateSlider(
+            "内容圆角（% 画布短边）",
+            current.CornerRadiusFraction * 100,
+            0,
+            12,
+            0.5);
+        var borderSlider = CreateSlider(
+            "描边宽度（% 画布短边）",
+            current.BorderWidthFraction * 100,
+            0,
+            3,
+            0.5);
+        var borderColorBox = new TextBox
+        {
+            Header = "描边颜色（#RRGGBB）",
+            Text = current.BorderColor.HexString,
+        };
+        var shadowSlider = CreateSlider(
+            "阴影强度（%）",
+            current.ShadowStrength * 100,
+            0,
+            100,
+            1);
+        ratioBox.SelectionChanged += (_, _) =>
+            customRatioBox.IsEnabled =
+                ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)]
+                    == CanvasAspectRatio.Custom;
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "比例",
+            FontSize = 12,
+            Opacity = 0.6,
+        });
+        panel.Children.Add(ratioBox);
+        panel.Children.Add(customRatioBox);
+        panel.Children.Add(paddingSlider);
+        panel.Children.Add(backgroundBox);
+        panel.Children.Add(cornerSlider);
+        panel.Children.Add(borderSlider);
+        panel.Children.Add(borderColorBox);
+        panel.Children.Add(shadowSlider);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "改动会保存到工程并影响导出画面；默认值 = 与当前导出一致。",
+            FontSize = 11,
+            Opacity = 0.45,
+            TextWrapping = TextWrapping.Wrap,
+        });
+
+        var dialog = new ContentDialog
+        {
+            Title = "画面外观",
+            Content = new ScrollViewer
+            {
+                MaxHeight = 480,
+                Content = panel,
+            },
+            PrimaryButtonText = "应用",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = ElementTheme.Dark,
+            XamlRoot = Root.XamlRoot,
+        };
+
+        try
+        {
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            {
+                return;
+            }
+        }
+        catch
+        {
+            return;
+        }
+
+        CanvasAspectRatio ratio = ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)];
+        double? customRatio = null;
+        if (ratio == CanvasAspectRatio.Custom
+            && double.TryParse(
+                customRatioBox.Text,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double parsed))
+        {
+            customRatio = parsed;
+        }
+
+        var appearance = new CanvasAppearance(
+            ratio: ratio,
+            customRatio: customRatio,
+            padding: paddingSlider.Value / 100,
+            background: ParseColor(backgroundBox.Text, current.Background),
+            cornerRadius: cornerSlider.Value / 100,
+            borderWidth: borderSlider.Value / 100,
+            borderColor: ParseColor(borderColorBox.Text, current.BorderColor),
+            shadowStrength: shadowSlider.Value / 100);
+        _project = _project.WithCanvas(appearance);
+        SaveNow();
+        UpdatePreviewZoom();
+        SetStatus($"画面外观已更新 · {ratio.ToRawValue()} · 留白 {paddingSlider.Value:0}%");
+    }
+
+    private static Slider CreateSlider(
+        string header,
+        double value,
+        double minimum,
+        double maximum,
+        double step)
+    {
+        var slider = new Slider
+        {
+            Header = header,
+            Minimum = minimum,
+            Maximum = maximum,
+            Value = Math.Clamp(value, minimum, maximum),
+            StepFrequency = step,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        return slider;
+    }
+
+    private static HexColor ParseColor(string text, HexColor fallback) =>
+        HexColor.TryParse(text, out HexColor color) ? color : fallback;
+
+    // ---------- 光标设置 ----------
+
+    private async void CursorSettingsClick(object sender, RoutedEventArgs e)
+    {
+        if (_exporting || _project is null)
+        {
+            return;
+        }
+
+        CursorAppearance current = _project.Cursor;
+        var sizeSlider = CreateSlider("光标大小倍率", current.SizeScale, 0.25, 6, 0.05);
+        var hideWhenIdle = new CheckBox
+        {
+            Content = "光标静止一段时间后隐藏",
+            IsChecked = current.HideWhenIdle,
+        };
+        var idleSlider = CreateSlider("静止判定延迟（秒）", current.IdleDelay, 0.2, 8, 0.1);
+        var offsetSlider = CreateSlider(
+            "时间校准（秒 · 正值提前 / 负值延后）",
+            current.TimeOffsetSeconds,
+            -1,
+            1,
+            0.05);
+        var clickColorBox = new TextBox
+        {
+            Header = "点击反馈颜色（#RRGGBB）",
+            Text = current.ClickColor.HexString,
+        };
+        var clickOpacitySlider = CreateSlider(
+            "点击反馈不透明度（%）",
+            current.ClickOpacity * 100,
+            5,
+            100,
+            1);
+        var clickSizeSlider = CreateSlider(
+            "点击反馈大小倍率",
+            current.ClickSizeScale,
+            0.4,
+            3,
+            0.05);
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
+        panel.Children.Add(sizeSlider);
+        panel.Children.Add(hideWhenIdle);
+        panel.Children.Add(idleSlider);
+        panel.Children.Add(offsetSlider);
+        panel.Children.Add(clickColorBox);
+        panel.Children.Add(clickOpacitySlider);
+        panel.Children.Add(clickSizeSlider);
+
+        var dialog = new ContentDialog
+        {
+            Title = "光标设置",
+            Content = panel,
+            PrimaryButtonText = "应用",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            RequestedTheme = ElementTheme.Dark,
+            XamlRoot = Root.XamlRoot,
+        };
+
+        try
+        {
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            {
+                return;
+            }
+        }
+        catch
+        {
+            return;
+        }
+
+        var cursor = new CursorAppearance(
+            sizeScale: sizeSlider.Value,
+            hideWhenIdle: hideWhenIdle.IsChecked == true,
+            idleDelay: idleSlider.Value,
+            timeOffset: offsetSlider.Value,
+            clickColor: ParseColor(clickColorBox.Text, current.ClickColor),
+            clickOpacity: clickOpacitySlider.Value / 100,
+            clickSizeScale: clickSizeSlider.Value);
+        _project = _project.WithCursor(cursor);
+        SaveNow();
+        SetStatus(
+            $"光标设置已更新 · 大小 {cursor.SizeScale:0.##}×"
+            + $"{(cursor.HideWhenIdle ? " · 静止隐藏" : "")}");
+    }
+
+    // ---------- 主轨缩略图 ----------
+
+    private const int ThumbnailWidth = 128;
+    private const int ThumbnailHeight = 72;
+    private const int MaxThumbnailsPerSegment = 12;
+
+    private readonly Dictionary<string, List<Microsoft.UI.Xaml.Media.Imaging.BitmapImage>>
+        _thumbnailCache = new();
+    private bool _thumbnailRefreshQueued;
+
+    private void ScheduleThumbnailRefresh()
+    {
+        if (_project is null || _map is null || _thumbnailRefreshQueued)
+        {
+            return;
+        }
+
+        _thumbnailRefreshQueued = true;
+        var segments = _map.Segments
+            .Select(segment => (segment.Id, segment.SourceStart, segment.SourceDuration))
+            .ToList();
+        string videoPath = Path.Combine(
+            _sessionDirectory,
+            _project.Media.Screen.RelativePath);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var decoded = new List<(Guid Id, string Key, List<byte[]> Frames)>();
+                foreach ((Guid id, double sourceStart, double sourceDuration) in segments)
+                {
+                    string key = $"{sourceStart:F2}:{sourceDuration:F2}";
+                    if (_thumbnailCache.ContainsKey(key) || sourceDuration <= 0.05)
+                    {
+                        continue;
+                    }
+
+                    List<byte[]> frames = DecodeThumbnails(
+                        videoPath,
+                        id,
+                        sourceStart,
+                        sourceDuration);
+                    if (frames.Count > 0)
+                    {
+                        decoded.Add((id, key, frames));
+                    }
+                }
+
+                if (decoded.Count == 0)
+                {
+                    return;
+                }
+
+                _ = DispatcherQueue.TryEnqueue(async () =>
+                {
+                    foreach ((_, string key, List<byte[]> frames) in decoded)
+                    {
+                        var bitmaps = new List<Microsoft.UI.Xaml.Media.Imaging.BitmapImage>();
+                        foreach (byte[] frame in frames)
+                        {
+                            Microsoft.UI.Xaml.Media.Imaging.BitmapImage? bitmap =
+                                await CreateThumbnailBitmapAsync(frame);
+                            if (bitmap is not null)
+                            {
+                                bitmaps.Add(bitmap);
+                            }
+                        }
+
+                        if (bitmaps.Count > 0)
+                        {
+                            _thumbnailCache[key] = bitmaps;
+                        }
+                    }
+
+                    PublishThumbnails();
+                });
+            }
+            finally
+            {
+                _thumbnailRefreshQueued = false;
+            }
+        });
+    }
+
+    private static List<byte[]> DecodeThumbnails(
+        string videoPath,
+        Guid segmentId,
+        double sourceStart,
+        double sourceDuration)
+    {
+        var frames = new List<byte[]>();
+        try
+        {
+            using var reader = new Mp4VideoFrameReader(
+                videoPath,
+                ThumbnailWidth,
+                ThumbnailHeight);
+            reader.BeginSegment(segmentId, sourceStart);
+            int count = Math.Clamp(
+                (int)Math.Ceiling(sourceDuration * 2),
+                3,
+                MaxThumbnailsPerSegment);
+            for (int index = 0; index < count; index++)
+            {
+                double sourceTime = sourceStart
+                    + sourceDuration * (index + 0.5) / count;
+                try
+                {
+                    byte[] frame = reader.FrameAt(sourceTime);
+                    if (frame.Length == ThumbnailWidth * ThumbnailHeight * 4)
+                    {
+                        frames.Add(frame);
+                    }
+                }
+                catch
+                {
+                    // 单帧失败跳过，不阻塞整段缩略图。
+                }
+            }
+        }
+        catch
+        {
+            // 解码器不可用时保持无缩略图状态。
+        }
+
+        return frames;
+    }
+
+    /// <summary>
+    /// 把 BGRA 帧包装成自上而下的 32bpp BMP，再用 BitmapImage 解码。
+    /// 避免依赖 Windows.Graphics.Imaging 的编码器（投影不可用）。
+    /// </summary>
+    private static async Task<Microsoft.UI.Xaml.Media.Imaging.BitmapImage?> CreateThumbnailBitmapAsync(
+        byte[] bgra)
+    {
+        try
+        {
+            byte[] bmp = EncodeBgraBmp(bgra, ThumbnailWidth, ThumbnailHeight);
+            var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            using (var writer = new Windows.Storage.Streams.DataWriter(stream))
+            {
+                writer.WriteBytes(bmp);
+                await writer.StoreAsync();
+                await writer.FlushAsync();
+                writer.DetachStream();
+            }
+
+            var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            await bitmap.SetSourceAsync(stream);
+            return bitmap;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[] EncodeBgraBmp(byte[] bgra, int width, int height)
+    {
+        int pixelDataSize = bgra.Length;
+        var bmp = new byte[54 + pixelDataSize];
+        // BITMAPFILEHEADER
+        bmp[0] = (byte)'B';
+        bmp[1] = (byte)'M';
+        BitConverter.GetBytes(bmp.Length).CopyTo(bmp, 2);
+        BitConverter.GetBytes(54).CopyTo(bmp, 10);
+        // BITMAPINFOHEADER：负高表示自上而下，像素数据保持 BGRA 顺序。
+        BitConverter.GetBytes(40).CopyTo(bmp, 14);
+        BitConverter.GetBytes(width).CopyTo(bmp, 18);
+        BitConverter.GetBytes(-height).CopyTo(bmp, 22);
+        bmp[26] = 1;
+        BitConverter.GetBytes((short)32).CopyTo(bmp, 28);
+        BitConverter.GetBytes(pixelDataSize).CopyTo(bmp, 34);
+        bgra.CopyTo(bmp, 54);
+        return bmp;
+    }
+
+    private void PublishThumbnails()
+    {
+        if (_map is null)
+        {
+            return;
+        }
+
+        var thumbnails = new List<SegmentThumbnails>();
+        foreach (ResolvedRecordingSegment segment in _map.Segments)
+        {
+            string key = $"{segment.SourceStart:F2}:{segment.SourceDuration:F2}";
+            if (_thumbnailCache.TryGetValue(key, out var frames) && frames.Count > 0)
+            {
+                thumbnails.Add(new SegmentThumbnails(segment.Id, frames));
+            }
+        }
+
+        Timeline.SetThumbnails(thumbnails);
+    }
+
+    // ---------- 音频波形 ----------
+
+    private float[]? _systemAudioPeaks;
+    private float[]? _microphonePeaks;
+
+    private void ScheduleWaveformLoad()
+    {
+        if (_project is null)
+        {
+            return;
+        }
+
+        string directory = _sessionDirectory;
+        double sourceDuration = _project.SourceDuration;
+        EditorMediaReference? systemAudio = _project.Media.SystemAudio;
+        EditorMediaReference? microphone = _project.Media.Microphone;
+        _ = Task.Run(() =>
+        {
+            float[]? systemPeaks = ComputeWaveformPeaks(systemAudio, directory, sourceDuration);
+            float[]? microPeaks = ComputeWaveformPeaks(microphone, directory, sourceDuration);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _systemAudioPeaks = systemPeaks;
+                _microphonePeaks = microPeaks;
+                Timeline.SetWaveforms(_systemAudioPeaks, _microphonePeaks, sourceDuration);
+            });
+        });
+    }
+
+    private static float[]? ComputeWaveformPeaks(
+        EditorMediaReference? reference,
+        string directory,
+        double sourceDuration)
+    {
+        if (reference is null || sourceDuration <= 0)
+        {
+            return null;
+        }
+
+        string path = Path.Combine(directory, reference.RelativePath);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        const int buckets = 2400;
+        try
+        {
+            using var reader = new NAudio.Wave.AudioFileReader(path);
+            if (reader.WaveFormat.Channels <= 0 || reader.WaveFormat.SampleRate <= 0)
+            {
+                return null;
+            }
+
+            var peaks = new float[buckets];
+            var buffer = new float[reader.WaveFormat.SampleRate * reader.WaveFormat.Channels];
+            long totalFrames = 0;
+            int read;
+            while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                int channels = reader.WaveFormat.Channels;
+                for (int frame = 0; frame < read / channels; frame++)
+                {
+                    float amplitude = 0;
+                    for (int channel = 0; channel < channels; channel++)
+                    {
+                        amplitude = Math.Max(
+                            amplitude,
+                            Math.Abs(buffer[frame * channels + channel]));
+                    }
+
+                    long frameIndex = totalFrames + frame;
+                    double position = frameIndex / (double)reader.WaveFormat.SampleRate
+                        / Math.Max(sourceDuration, 0.001);
+                    int bucket = Math.Clamp(
+                        (int)(position * buckets),
+                        0,
+                        buckets - 1);
+                    peaks[bucket] = Math.Max(peaks[bucket], amplitude);
+                }
+
+                totalFrames += read / channels;
+            }
+
+            return peaks;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // ---------- 拖拽重排提交 ----------
+
+    private void TimelineReorderCommitted(Guid segmentId, double dropTime)
+    {
+        if (_map is null || _project is null)
+        {
+            return;
+        }
+
+        // 以「其他片段的中点是否在释放位置之前」计算目标插入位。
+        int targetIndex = _map.Segments
+            .Count(segment => segment.Id != segmentId
+                && segment.OutputStart + segment.OutputDuration / 2 < dropTime);
+        if (ApplyEdit(
+                () => TimelineEditing.MoveSegment(
+                    _project.Timeline.SourceSequence,
+                    segmentId,
+                    targetIndex,
+                    _project.SourceDuration),
+                "已移动片段顺序"))
+        {
+            SeekTo(_playhead);
+        }
+    }
+
     private async void ExportClick(object sender, RoutedEventArgs e)
     {
         if (_exporting || _exportSettingsDialogOpen || _project is null)
@@ -1791,28 +2608,33 @@ public sealed partial class EditorWindow : Window
             PausePlayback();
         }
 
-        ExportSettings? settings;
+        ExportChoice? choice;
         _exportSettingsDialogOpen = true;
         try
         {
-            settings = await PromptExportSettingsAsync();
+            choice = await PromptExportSettingsAsync();
         }
         finally
         {
             _exportSettingsDialogOpen = false;
         }
 
-        if (settings is null || _project is null)
+        if (choice is null || _project is null)
         {
             return;
         }
 
-        _project = _project.WithExportSettings(settings);
+        _project = _project.WithExportSettings(choice.Settings);
         SaveNow();
-        await StartExportAsync(settings);
+        await StartExportAsync(choice);
     }
 
-    private async Task<ExportSettings?> PromptExportSettingsAsync()
+    private sealed record ExportChoice(
+        ExportSettings Settings,
+        bool AudioOnly,
+        ExportTimeRange? Range);
+
+    private async Task<ExportChoice?> PromptExportSettingsAsync()
     {
         if (_project is null)
         {
@@ -1847,6 +2669,30 @@ public sealed partial class EditorWindow : Window
         AutomationProperties.SetName(frameRateBox, "导出帧率");
         AutomationProperties.SetName(qualityBox, "导出质量");
 
+        bool audioOnly = false;
+        var audioOnlyToggle = new ToggleSwitch
+        {
+            Header = "仅音频（导出 M4A）",
+            OnContent = "仅音频",
+            OffContent = "视频成片",
+        };
+        audioOnlyToggle.Toggled += (_, _) =>
+        {
+            audioOnly = audioOnlyToggle.IsOn;
+            qualityBox.IsEnabled = !audioOnly;
+            resolutionBox.IsEnabled = !audioOnly;
+            frameRateBox.IsEnabled = !audioOnly;
+        };
+        var rangeBox = new ComboBox
+        {
+            ItemsSource = new List<string> { "整片", "播放头所在片段" },
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        AutomationProperties.SetName(rangeBox, "导出范围");
+        rangeBox.IsEnabled = _map is not null
+            && _map.SegmentAtOutputTime(_playhead) is not null;
+
         var estimateText = new TextBlock
         {
             FontSize = 11,
@@ -1878,6 +2724,15 @@ public sealed partial class EditorWindow : Window
             Margin = new Thickness(0, 6, 0, 0),
         });
         panel.Children.Add(qualityBox);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "范围",
+            FontSize = 12,
+            Opacity = 0.6,
+            Margin = new Thickness(0, 6, 0, 0),
+        });
+        panel.Children.Add(rangeBox);
+        panel.Children.Add(audioOnlyToggle);
         panel.Children.Add(estimateText);
         panel.Children.Add(new TextBlock
         {
@@ -1916,6 +2771,13 @@ public sealed partial class EditorWindow : Window
                 height,
                 (int)preview.FrameRate);
             double seconds = _map?.OutputDuration ?? 0;
+            if (audioOnly)
+            {
+                long audioBytes = (long)(192_000 * seconds / 8);
+                estimateText.Text = $"仅音频 M4A · AAC 192kbps · 参考 {FormatBytes(audioBytes)}";
+                return;
+            }
+
             long bytes = (long)((bitrate + 192_000) * seconds / 8);
             estimateText.Text = $"目标 {width}×{height} · 质量优先 VBR"
                 + $" · 参考 {bitrate / 1_000_000.0:0.0} Mbps / {FormatBytes(bytes)}";
@@ -1924,6 +2786,7 @@ public sealed partial class EditorWindow : Window
         resolutionBox.SelectionChanged += (_, _) => UpdateEstimate();
         frameRateBox.SelectionChanged += (_, _) => UpdateEstimate();
         qualityBox.SelectionChanged += (_, _) => UpdateEstimate();
+        audioOnlyToggle.Toggled += (_, _) => UpdateEstimate();
         UpdateEstimate();
 
         var dialog = new ContentDialog
@@ -1962,10 +2825,25 @@ public sealed partial class EditorWindow : Window
             qualityBox.SelectedIndex,
             0,
             qualities.Count - 1);
-        return new ExportSettings(
+        var settings = new ExportSettings(
             frameRates[frameRateIndex],
             resolutions[resolutionIndex],
             qualities[qualityIndex]);
+
+        ExportTimeRange? range = null;
+        if (rangeBox.SelectedIndex == 1 && _map is not null)
+        {
+            if (_map.SegmentAtOutputTime(_playhead) is { } segment)
+            {
+                range = new ExportTimeRange(segment.OutputStart, segment.OutputEnd);
+            }
+            else
+            {
+                SetStatus("播放头不在任何片段内，已回退为整片导出");
+            }
+        }
+
+        return new ExportChoice(settings, audioOnly, range);
     }
 
     private static string QualityLabel(ExportQuality quality) => quality switch
@@ -1975,14 +2853,17 @@ public sealed partial class EditorWindow : Window
         _ => "标准",
     };
 
-    private async Task StartExportAsync(ExportSettings settings)
+    private async Task StartExportAsync(ExportChoice choice)
     {
         if (_project is null)
         {
             return;
         }
 
-        string outputPath = CreateExportPath();
+        bool audioOnly = choice.AudioOnly;
+        string outputPath = audioOnly
+            ? CreateAudioExportPath()
+            : CreateExportPath();
         _exporting = true;
         _exportCts = new CancellationTokenSource();
         CancellationToken token = _exportCts.Token;
@@ -1990,36 +2871,68 @@ public sealed partial class EditorWindow : Window
         ExportButton.IsEnabled = false;
         ExportOverlay.Visibility = Visibility.Visible;
         ExportTitle.Text = "正在导出";
-        ExportDetail.Text = $"{Path.GetFileName(outputPath)}"
-            + $" · {settings.Resolution.ToRawValue()}"
-            + $" · {(int)settings.FrameRate} FPS"
-            + $" · {QualityLabel(settings.Quality)}"
-            + " · 质量优先 VBR";
+        ExportDetail.Text = audioOnly
+            ? $"{Path.GetFileName(outputPath)} · 仅音频 M4A · AAC 192kbps"
+            : $"{Path.GetFileName(outputPath)}"
+                + $" · {choice.Settings.Resolution.ToRawValue()}"
+                + $" · {(int)choice.Settings.FrameRate} FPS"
+                + $" · {QualityLabel(choice.Settings.Quality)}"
+                + " · 质量优先 VBR"
+                + (choice.Range is not null ? " · 选定片段" : "");
         ExportProgressBar.Value = 0;
         ExportPercent.Text = "0%";
         CancelExportButton.IsEnabled = true;
-        SetStatus("正在导出视频…");
+        SetStatus(audioOnly ? "正在导出音频…" : "正在导出视频…");
 
         EditorProject project = _project;
         string sessionDirectory = _sessionDirectory;
-        var progress = new DispatcherProgress(DispatcherQueue, UpdateExportProgress);
+        ExportTimeRange? range = choice.Range;
 
         try
         {
-            ExportResult result = await Task.Run(
-                () => TimelineExporter.Export(
-                    project,
-                    sessionDirectory,
-                    outputPath,
-                    settings,
-                    progress,
-                    token),
-                token);
+            if (audioOnly)
+            {
+                var audioProgress =
+                    new DispatcherProgress<AudioExportProgress>(
+                        DispatcherQueue,
+                        UpdateAudioExportProgress);
+                AudioExportResult result = await Task.Run(
+                    () => AudioExporter.Export(
+                        project,
+                        sessionDirectory,
+                        outputPath,
+                        range,
+                        audioProgress,
+                        token),
+                    token);
 
-            HideExportOverlay();
-            SetStatus(
-                $"已导出 {FormatClock(result.Duration)} · {FormatBytes(result.FileSize)}");
-            await ShowExportSuccessAsync(result);
+                HideExportOverlay();
+                SetStatus(
+                    $"已导出音频 {FormatClock(result.Duration)}"
+                    + $" · {FormatBytes(result.FileSize)}");
+                await ShowAudioExportSuccessAsync(result);
+            }
+            else
+            {
+                var progress = new DispatcherProgress<ExportProgress>(
+                    DispatcherQueue,
+                    UpdateExportProgress);
+                ExportResult result = await Task.Run(
+                    () => TimelineExporter.Export(
+                        project,
+                        sessionDirectory,
+                        outputPath,
+                        choice.Settings,
+                        range,
+                        progress,
+                        token),
+                    token);
+
+                HideExportOverlay();
+                SetStatus(
+                    $"已导出 {FormatClock(result.Duration)} · {FormatBytes(result.FileSize)}");
+                await ShowExportSuccessAsync(result);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -2060,11 +2973,64 @@ public sealed partial class EditorWindow : Window
             $"{fraction * 100:F0}% · {progress.FrameIndex}/{progress.TotalFrames} 帧";
     }
 
+    private void UpdateAudioExportProgress(AudioExportProgress progress)
+    {
+        if (!_exporting)
+        {
+            return;
+        }
+
+        double fraction = Math.Clamp(progress.Fraction, 0, 1);
+        ExportProgressBar.Value = fraction;
+        ExportPercent.Text = $"{fraction * 100:F0}%";
+    }
+
     private void HideExportOverlay()
     {
         ExportOverlay.Visibility = Visibility.Collapsed;
         ExportProgressBar.Value = 0;
         CancelExportButton.IsEnabled = true;
+    }
+
+    private async Task ShowAudioExportSuccessAsync(AudioExportResult result)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = "音频导出完成",
+            Content = $"M4A · {result.SampleRate / 1000.0:F0} kHz"
+                + $" · {FormatClock(result.Duration)} · {FormatBytes(result.FileSize)}"
+                + $"{Environment.NewLine}{result.OutputPath}",
+            PrimaryButtonText = "打开音频",
+            SecondaryButtonText = "打开文件夹",
+            CloseButtonText = "完成",
+            RequestedTheme = ElementTheme.Dark,
+            XamlRoot = Root.XamlRoot,
+        };
+
+        try
+        {
+            ContentDialogResult choice = await dialog.ShowAsync();
+            if (choice == ContentDialogResult.Primary)
+            {
+                Process.Start(new ProcessStartInfo(result.OutputPath)
+                {
+                    UseShellExecute = true,
+                });
+            }
+            else if (choice == ContentDialogResult.Secondary)
+            {
+                Process.Start(new ProcessStartInfo(
+                    "explorer.exe",
+                    $"/select,\"{result.OutputPath}\"")
+                {
+                    UseShellExecute = true,
+                });
+            }
+        }
+        catch
+        {
+            // 打开失败时文件仍然已经生成。
+        }
     }
 
     private async Task ShowExportSuccessAsync(ExportResult result)
@@ -2131,15 +3097,25 @@ public sealed partial class EditorWindow : Window
 
     private string CreateExportPath()
     {
+        return CreateExportPathWithExtension(".mp4");
+    }
+
+    private string CreateAudioExportPath()
+    {
+        return CreateExportPathWithExtension(".m4a");
+    }
+
+    private string CreateExportPathWithExtension(string extension)
+    {
         string exports = Path.Combine(_sessionDirectory, "exports");
         Directory.CreateDirectory(exports);
         string title = SanitizeFileName(_project?.Title ?? "DogSC");
         string baseName = $"{title}-{DateTime.Now:yyyyMMdd-HHmmss}";
-        string candidate = Path.Combine(exports, $"{baseName}.mp4");
+        string candidate = Path.Combine(exports, $"{baseName}{extension}");
         int suffix = 2;
         while (File.Exists(candidate))
         {
-            candidate = Path.Combine(exports, $"{baseName}-{suffix}.mp4");
+            candidate = Path.Combine(exports, $"{baseName}-{suffix}{extension}");
             suffix++;
         }
 
@@ -2166,20 +3142,20 @@ public sealed partial class EditorWindow : Window
             : $"{bytes / 1024.0:F0} KB";
     }
 
-    private sealed class DispatcherProgress : IProgress<ExportProgress>
+    private sealed class DispatcherProgress<T> : IProgress<T>
     {
         private readonly DispatcherQueue _dispatcher;
-        private readonly Action<ExportProgress> _handler;
+        private readonly Action<T> _handler;
 
         public DispatcherProgress(
             DispatcherQueue dispatcher,
-            Action<ExportProgress> handler)
+            Action<T> handler)
         {
             _dispatcher = dispatcher;
             _handler = handler;
         }
 
-        public void Report(ExportProgress value)
+        public void Report(T value)
         {
             _dispatcher.TryEnqueue(() => _handler(value));
         }

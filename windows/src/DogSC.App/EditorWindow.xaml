@@ -180,7 +180,7 @@
             RowDefinitions="44,*">
             <Grid
                 Padding="14,0"
-                ColumnDefinitions="Auto,Auto,Auto,Auto,12,Auto,Auto,12,Auto,Auto,12,Auto,Auto,12,Auto,Auto,*,Auto"
+                ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,12,Auto,Auto,12,Auto,Auto,12,Auto,Auto,12,Auto,Auto,*,Auto,Auto,Auto"
                 ColumnSpacing="6">
                 <Button
                     x:Name="SplitButton"
@@ -209,16 +209,37 @@
                     Content="加关键帧"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="在播放头处添加或删除缩放关键帧" />
+                <Button
+                    x:Name="AutoFollowButton"
+                    Grid.Column="4"
+                    Click="AutoFollowClick"
+                    Content="自动跟随"
+                    Style="{StaticResource EditorToolButton}"
+                    ToolTipService.ToolTip="按点击位置自动生成缩放包络（替换现有缩放）" />
+                <Button
+                    x:Name="AddMarkerButton"
+                    Grid.Column="5"
+                    Click="AddMarkerClick"
+                    Content="加标记"
+                    Style="{StaticResource EditorToolButton}"
+                    ToolTipService.ToolTip="在播放头处添加剪辑标记" />
+                <Button
+                    x:Name="DeleteMarkerButton"
+                    Grid.Column="6"
+                    Click="DeleteMarkerClick"
+                    Content="删标记"
+                    Style="{StaticResource EditorQuietButton}"
+                    ToolTipService.ToolTip="删除播放头附近的标记" />
 
                 <TextBlock
-                    Grid.Column="5"
+                    Grid.Column="8"
                     VerticalAlignment="Center"
                     FontSize="12"
                     Opacity="0.55"
                     Text="速度" />
                 <ComboBox
                     x:Name="SpeedBox"
-                    Grid.Column="6"
+                    Grid.Column="9"
                     Width="82"
                     MinHeight="30"
                     VerticalAlignment="Center"
@@ -227,14 +248,14 @@
                     ToolTipService.ToolTip="选中主片段的速度" />
 
                 <TextBlock
-                    Grid.Column="8"
+                    Grid.Column="11"
                     VerticalAlignment="Center"
                     FontSize="12"
                     Opacity="0.55"
                     Text="缩放" />
                 <ComboBox
                     x:Name="ZoomBox"
-                    Grid.Column="9"
+                    Grid.Column="12"
                     Width="76"
                     MinHeight="30"
                     VerticalAlignment="Center"
@@ -243,14 +264,14 @@
                     ToolTipService.ToolTip="选中缩放片段的倍率" />
 
                 <TextBlock
-                    Grid.Column="11"
+                    Grid.Column="14"
                     VerticalAlignment="Center"
                     FontSize="12"
                     Opacity="0.55"
                     Text="缓动" />
                 <ComboBox
                     x:Name="EasingBox"
-                    Grid.Column="12"
+                    Grid.Column="15"
                     Width="84"
                     MinHeight="30"
                     VerticalAlignment="Center"
@@ -259,29 +280,43 @@
                     ToolTipService.ToolTip="选中缩放片段的缓动方式" />
 
                 <Button
-                    Grid.Column="14"
+                    Grid.Column="17"
                     Click="ZoomOutClick"
                     Content="−"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="缩小时间线" />
                 <Button
-                    Grid.Column="15"
+                    Grid.Column="18"
                     Click="ZoomInClick"
                     Content="+"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="放大时间线" />
 
                 <TextBlock
-                    Grid.Column="16"
+                    Grid.Column="19"
                     Margin="8,0,0,0"
                     VerticalAlignment="Center"
                     FontSize="11"
                     Opacity="0.35"
-                    Text="标尺定位 · 拖动缩放轨创建 · 选中缩放后点击预览设置焦点"
+                    Text="拖动主轨片段重排 · 选中缩放后点击预览设焦点"
                     TextTrimming="CharacterEllipsis" />
+                <Button
+                    x:Name="CanvasSettingsButton"
+                    Grid.Column="20"
+                    Click="CanvasSettingsClick"
+                    Content="画面"
+                    Style="{StaticResource EditorToolButton}"
+                    ToolTipService.ToolTip="画布比例、留白、背景、圆角与阴影" />
+                <Button
+                    x:Name="CursorSettingsButton"
+                    Grid.Column="21"
+                    Click="CursorSettingsClick"
+                    Content="光标"
+                    Style="{StaticResource EditorToolButton}"
+                    ToolTipService.ToolTip="光标大小、静止隐藏、时间校准与点击反馈" />
                 <TextBlock
                     x:Name="MarkerSummary"
-                    Grid.Column="17"
+                    Grid.Column="22"
                     Margin="10,0,0,0"
                     VerticalAlignment="Center"
                     FontSize="11"
