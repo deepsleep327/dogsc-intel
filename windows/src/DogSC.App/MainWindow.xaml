@@ -7,6 +7,10 @@
     <Grid
         x:Name="IslandRoot"
         Background="#F216171B"
+        PointerCaptureLost="GripCaptureLost"
+        PointerMoved="GripMoved"
+        PointerPressed="GripPressed"
+        PointerReleased="GripReleased"
         RequestedTheme="Dark">
 
         <Grid.Resources>

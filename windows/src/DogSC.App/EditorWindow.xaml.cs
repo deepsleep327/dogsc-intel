@@ -205,6 +205,7 @@ public sealed partial class EditorWindow : Window
             Timeline.ZoomCommitRequested += TimelineZoomCommitRequested;
 
             RefreshTimeline();
+            TryAutoFollowOnOpen();
             SetupMedia();
             ScheduleThumbnailRefresh();
             ScheduleWaveformLoad();
@@ -1850,6 +1851,33 @@ public sealed partial class EditorWindow : Window
     private void ZoomOutClick(object sender, RoutedEventArgs e) => Timeline.ZoomOut();
 
     // ---------- 自动跟随 ----------
+
+    /// <summary>
+    /// 打开工程时自动生成运镜包络（对齐 macOS 版 ProjectOpening 行为）：
+    /// 只对「从未编辑过且没有任何缩放片段」的工程生效；生成结果作为初始
+    /// 状态提交（不入撤销栈），删除全部包络后重新打开会再次生成。
+    /// </summary>
+    private void TryAutoFollowOnOpen()
+    {
+        if (_map is null
+            || _project is null
+            || _exporting
+            || !_project.Timeline.SourceSequence.IsFullRecording
+            || _project.Timeline.ZoomClips.Count > 0
+            || _pointerEvents.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<ZoomClip> planned = AutoZoomPlanner.Plan(_map, _pointerEvents);
+        if (planned.Count == 0)
+        {
+            return;
+        }
+
+        CommitEdit(_project.Timeline.SourceSequence, planned, recordHistory: false);
+        SetStatus("已按点击自动生成运镜包络 · 选中包络后点击预览可调焦点");
+    }
 
     private void AutoFollowClick(object sender, RoutedEventArgs e)
     {
