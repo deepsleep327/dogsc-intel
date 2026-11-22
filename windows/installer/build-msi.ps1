@@ -1,4 +1,4 @@
-﻿﻿﻿﻿# 生成 DogSC 每用户 MSI 安装包。
+﻿# 生成 DogSC 每用户 MSI 安装包。
 # 用法：powershell -ExecutionPolicy Bypass -File windows\installer\build-msi.ps1
 param(
     [string]$PublishDir = (Join-Path $PSScriptRoot '..\artifacts\publish\win-x64'),

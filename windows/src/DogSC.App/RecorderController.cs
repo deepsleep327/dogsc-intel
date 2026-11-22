@@ -39,7 +39,7 @@ public sealed class RecorderController
             return null;
         }
 
-        _stopTask = Task.Run(session.Stop);
+        _stopTask = Task.Run(() => (RecordingResult?)session.Stop);
         try
         {
             return await _stopTask.ConfigureAwait(false);
