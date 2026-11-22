@@ -7,6 +7,10 @@ public enum TimelineEditingErrorKind
     DuplicateSegmentId,
     TrimOutsideSegment,
     CannotRemoveFinalSegment,
+    RestoreJunctionNotFound,
+    NoRestorableSourceGap,
+    CannotMergeDeletedGap,
+    CannotMergeDifferentPlaybackRates,
 }
 
 public sealed class TimelineEditingException : Exception
@@ -27,9 +31,11 @@ public sealed class TimelineEditingException : Exception
 }
 
 /// <summary>
-/// 主录屏时间线的纯编辑决策：拆分、裁切、删除与变速。
+/// 主录屏时间线的纯编辑决策：拆分、裁切、删除、变速、重排、还原剪切与合并相邻。
 /// 所有操作都返回新的 <see cref="SourceSequence"/>，不修改输入；
 /// 每次提交都通过 <see cref="TimelineMap"/> 校验源区间与时长边界。
+/// 缩放片段不在此处处理：调用方用 <see cref="ZoomClipTransforms.Remap"/>
+/// 把旧映射下的片段搬到新映射即可。
 /// </summary>
 public static class TimelineEditing
 {
@@ -257,6 +263,211 @@ public static class TimelineEditing
         int index = segments.FindIndex(segment => segment.Id == segmentId);
         segments[index] = segments[index] with { PlaybackRate = rate };
         return Validate(segments, fullSourceDuration);
+    }
+
+    /// <summary>把一个片段移动到新的输出顺序位置；顺序不变时原样返回。</summary>
+    public static SourceSequence MoveSegment(
+        SourceSequence sequence,
+        Guid segmentId,
+        int targetIndex,
+        double fullSourceDuration)
+    {
+        TimelineMap map = TimelineMap.Create(sequence, fullSourceDuration);
+        int oldIndex = -1;
+        for (int index = 0; index < map.Segments.Count; index++)
+        {
+            if (map.Segments[index].Id == segmentId)
+            {
+                oldIndex = index;
+                break;
+            }
+        }
+
+        if (oldIndex < 0)
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.SegmentNotFound,
+                "找不到要移动的主片段。",
+                segmentId);
+        }
+
+        int finalIndex = Math.Clamp(targetIndex, 0, map.Segments.Count - 1);
+        if (finalIndex == oldIndex)
+        {
+            return sequence;
+        }
+
+        List<RecordingSegment> segments = AuthoredSegments(sequence, map);
+        RecordingSegment moved = segments[oldIndex];
+        segments.RemoveAt(oldIndex);
+        segments.Insert(finalIndex, moved);
+        return Validate(segments, fullSourceDuration);
+    }
+
+    /// <summary>
+    /// 还原两个相邻片段之间被剪掉的源素材（CUT-001）：
+    /// 不折叠、不替换其他剪切，新片段插回两段之间的源区间。
+    /// </summary>
+    public static SourceSequence RestoreGap(
+        SourceSequence sequence,
+        Guid previousSegmentId,
+        Guid nextSegmentId,
+        Guid restoredSegmentId,
+        double fullSourceDuration)
+    {
+        TimelineMap map = TimelineMap.Create(sequence, fullSourceDuration);
+        int previousIndex = FindJunction(map, previousSegmentId, nextSegmentId);
+        ResolvedRecordingSegment previous = map.Segments[previousIndex];
+        ResolvedRecordingSegment next = map.Segments[previousIndex + 1];
+        double restoredDuration = next.SourceStart - previous.SourceEnd;
+        if (restoredDuration <= TimelineMap.Epsilon)
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.NoRestorableSourceGap,
+                "两个片段之间没有可还原的源素材间隙。",
+                previousSegmentId);
+        }
+
+        if (map.Segments.Any(segment => segment.Id == restoredSegmentId))
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.DuplicateSegmentId,
+                "主片段数据重复，无法继续编辑。",
+                restoredSegmentId);
+        }
+
+        List<RecordingSegment> segments = AuthoredSegments(sequence, map);
+        segments.Insert(
+            previousIndex + 1,
+            new RecordingSegment(
+                restoredSegmentId,
+                previous.SourceEnd,
+                restoredDuration));
+        return Validate(segments, fullSourceDuration);
+    }
+
+    /// <summary>还原开头被剪掉的源素材（第一段之前的间隙）。</summary>
+    public static SourceSequence RestoreLeadingGap(
+        SourceSequence sequence,
+        Guid restoredSegmentId,
+        double fullSourceDuration)
+    {
+        TimelineMap map = TimelineMap.Create(sequence, fullSourceDuration);
+        ResolvedRecordingSegment first = map.Segments[0];
+        if (first.SourceStart <= TimelineMap.Epsilon)
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.NoRestorableSourceGap,
+                "时间线开头没有可还原的源素材。",
+                first.Id);
+        }
+
+        if (map.Segments.Any(segment => segment.Id == restoredSegmentId))
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.DuplicateSegmentId,
+                "主片段数据重复，无法继续编辑。",
+                restoredSegmentId);
+        }
+
+        List<RecordingSegment> segments = AuthoredSegments(sequence, map);
+        segments.Insert(
+            0,
+            new RecordingSegment(restoredSegmentId, 0, first.SourceStart));
+        return Validate(segments, fullSourceDuration);
+    }
+
+    /// <summary>还原结尾被剪掉的源素材（最后一段之后的间隙）。</summary>
+    public static SourceSequence RestoreTrailingGap(
+        SourceSequence sequence,
+        Guid restoredSegmentId,
+        double fullSourceDuration)
+    {
+        TimelineMap map = TimelineMap.Create(sequence, fullSourceDuration);
+        ResolvedRecordingSegment last = map.Segments[^1];
+        double restoredDuration = fullSourceDuration - last.SourceEnd;
+        if (restoredDuration <= TimelineMap.Epsilon)
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.NoRestorableSourceGap,
+                "时间线结尾没有可还原的源素材。",
+                last.Id);
+        }
+
+        if (map.Segments.Any(segment => segment.Id == restoredSegmentId))
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.DuplicateSegmentId,
+                "主片段数据重复，无法继续编辑。",
+                restoredSegmentId);
+        }
+
+        List<RecordingSegment> segments = AuthoredSegments(sequence, map);
+        segments.Add(
+            new RecordingSegment(
+                restoredSegmentId,
+                last.SourceEnd,
+                restoredDuration));
+        return Validate(segments, fullSourceDuration);
+    }
+
+    /// <summary>
+    /// 合并源素材连续、倍率一致的相邻片段（CUT-002）：
+    /// 只移除结构性的拆分点，输出时间与所有时间相关效果保持不变。
+    /// </summary>
+    public static SourceSequence MergeAdjacent(
+        SourceSequence sequence,
+        Guid previousSegmentId,
+        Guid nextSegmentId,
+        double fullSourceDuration)
+    {
+        TimelineMap map = TimelineMap.Create(sequence, fullSourceDuration);
+        int previousIndex = FindJunction(map, previousSegmentId, nextSegmentId);
+        ResolvedRecordingSegment previous = map.Segments[previousIndex];
+        ResolvedRecordingSegment next = map.Segments[previousIndex + 1];
+        if (Math.Abs(next.SourceStart - previous.SourceEnd) > TimelineMap.Epsilon)
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.CannotMergeDeletedGap,
+                "两个片段之间存在被删除的素材，无法合并。",
+                previousSegmentId);
+        }
+
+        if (Math.Abs(next.PlaybackRate - previous.PlaybackRate) > TimelineMap.Epsilon)
+        {
+            throw new TimelineEditingException(
+                TimelineEditingErrorKind.CannotMergeDifferentPlaybackRates,
+                "两个片段的播放倍率不同，无法合并。",
+                previousSegmentId);
+        }
+
+        List<RecordingSegment> segments = AuthoredSegments(sequence, map);
+        segments[previousIndex] = segments[previousIndex] with
+        {
+            SourceDuration = next.SourceEnd - previous.SourceStart,
+        };
+        segments.RemoveAt(previousIndex + 1);
+        return Validate(segments, fullSourceDuration);
+    }
+
+    private static int FindJunction(
+        TimelineMap map,
+        Guid previousSegmentId,
+        Guid nextSegmentId)
+    {
+        for (int index = 0; index < map.Segments.Count - 1; index++)
+        {
+            if (map.Segments[index].Id == previousSegmentId
+                && map.Segments[index + 1].Id == nextSegmentId)
+            {
+                return index;
+            }
+        }
+
+        throw new TimelineEditingException(
+            TimelineEditingErrorKind.RestoreJunctionNotFound,
+            "找不到相邻的主片段交接点。",
+            previousSegmentId);
     }
 
     private static ResolvedRecordingSegment Find(TimelineMap map, Guid segmentId)

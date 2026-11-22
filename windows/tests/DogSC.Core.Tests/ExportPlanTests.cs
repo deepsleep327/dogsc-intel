@@ -69,4 +69,61 @@ public class ExportPlanTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ExportPlan(map, 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ExportPlan(map, 240));
     }
+
+    [Fact]
+    public void 区间导出只覆盖选定范围()
+    {
+        var map = TimelineMap.Create(SourceSequence.CreateFullRecording(), 10);
+        var plan = new ExportPlan(map, 60, 2, 4);
+
+        Assert.Equal(120, plan.FirstFrame);
+        Assert.Equal(120, plan.TotalFrames);
+        Assert.Equal(2, plan.OutputTimeAt(0));
+        Assert.Equal(2, plan.EncodedDuration, precision: 6);
+
+        ExportFrame first = Assert.IsType<ExportFrame>(plan.FrameAt(0));
+        Assert.Equal(120, first.Index);
+        Assert.Equal(2, first.OutputTime);
+        Assert.Null(plan.FrameAt(-1));
+        Assert.Null(plan.FrameAt(plan.TotalFrames));
+    }
+
+    [Fact]
+    public void 区间导出遵守剪切与倍速映射()
+    {
+        SourceSequence sequence = TimelineMapTests.Sequence((0, 2), (4, 2));
+        var map = TimelineMap.Create(sequence, 10);
+        var plan = new ExportPlan(map, 60, 0, map.OutputDuration);
+
+        ExportFrame last = Assert.IsType<ExportFrame>(plan.FrameAt(plan.TotalFrames - 1));
+        Assert.Equal(map.Segments[1].Id, last.SegmentId);
+        Assert.Equal(5.9833333, last.SourceTime, precision: 4);
+    }
+
+    [Fact]
+    public void 拒绝非法导出区间()
+    {
+        var map = TimelineMap.Create(SourceSequence.CreateFullRecording(), 10);
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new ExportPlan(map, 60, 5, 5));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new ExportPlan(map, 60, 4, 2));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new ExportPlan(map, 60, -1, 5));
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new ExportPlan(map, 60, 0, 11));
+    }
+
+    [Fact]
+    public void 整片构造与全长区间等价()
+    {
+        var map = TimelineMap.Create(SourceSequence.CreateFullRecording(), 10);
+        var whole = new ExportPlan(map, 60);
+        var range = new ExportPlan(map, 60, 0, map.OutputDuration);
+
+        Assert.Equal(whole.TotalFrames, range.TotalFrames);
+        Assert.Equal(whole.FirstFrame, range.FirstFrame);
+        Assert.Equal(whole.EncodedDuration, range.EncodedDuration, precision: 9);
+    }
 }

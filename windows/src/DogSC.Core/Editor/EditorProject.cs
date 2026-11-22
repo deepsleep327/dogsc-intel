@@ -23,7 +23,9 @@ public sealed record EditorProject
         EditorMediaManifest? media,
         ProjectTimeline? timeline = null,
         IReadOnlyList<RecordingMarker>? recordingMarkers = null,
-        ExportSettings? exportSettings = null)
+        ExportSettings? exportSettings = null,
+        CanvasAppearance? canvas = null,
+        CursorAppearance? cursor = null)
     {
         Version = version;
         Title = string.IsNullOrWhiteSpace(title) ? "未命名录制" : title;
@@ -34,6 +36,8 @@ public sealed record EditorProject
         RecordingMarkers = recordingMarkers ?? [];
         ExportSettings = exportSettings
             ?? new ExportSettings(Capture.CaptureFrameRate, CanvasResolution.Source);
+        Canvas = canvas ?? new CanvasAppearance();
+        Cursor = cursor ?? new CursorAppearance();
     }
 
     [JsonPropertyName("version")]
@@ -59,6 +63,14 @@ public sealed record EditorProject
 
     [JsonPropertyName("exportSettings")]
     public ExportSettings ExportSettings { get; init; }
+
+    /// <summary>画布外观（比例、留白、背景、圆角、描边、阴影）。</summary>
+    [JsonPropertyName("canvas")]
+    public CanvasAppearance Canvas { get; init; }
+
+    /// <summary>光标渲染选项（大小、静止隐藏、时间校准、点击反馈）。</summary>
+    [JsonPropertyName("cursor")]
+    public CursorAppearance Cursor { get; init; }
 
     /// <summary>主录屏的原始总时长，时间线所有源时间都以它为边界。</summary>
     [JsonIgnore]
@@ -98,4 +110,10 @@ public sealed record EditorProject
 
     public EditorProject WithExportSettings(ExportSettings settings) =>
         this with { ExportSettings = settings };
+
+    public EditorProject WithCanvas(CanvasAppearance canvas) =>
+        this with { Canvas = canvas };
+
+    public EditorProject WithCursor(CursorAppearance cursor) =>
+        this with { Cursor = cursor };
 }

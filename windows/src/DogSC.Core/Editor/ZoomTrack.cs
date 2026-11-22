@@ -133,17 +133,8 @@ public sealed class ZoomTrack
         return index >= 0 ? _clips[index] : null;
     }
 
-    public static double ApplyEasing(double progress, ZoomEasing easing)
-    {
-        double clamped = Math.Clamp(progress, 0, 1);
-        return easing switch
-        {
-            ZoomEasing.Linear => clamped,
-            ZoomEasing.EaseIn => clamped * clamped,
-            ZoomEasing.EaseOut => 1 - (1 - clamped) * (1 - clamped),
-            _ => SmootherStep(clamped),
-        };
-    }
+    public static double ApplyEasing(double progress, ZoomEasing easing) =>
+        ZoomEasingCurves.Evaluate(progress, easing);
 
     public static ZoomState EvaluateClip(ZoomClip clip, double outputTime)
     {

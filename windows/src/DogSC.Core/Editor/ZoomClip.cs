@@ -11,6 +11,10 @@ public enum ZoomEasing
     Linear,
     EaseIn,
     EaseOut,
+    Quadratic,
+    Cubic,
+    Quintic,
+    Spring,
 }
 
 public sealed class ZoomEasingConverter : JsonConverter<ZoomEasing>
@@ -25,6 +29,10 @@ public sealed class ZoomEasingConverter : JsonConverter<ZoomEasing>
             "linear" => ZoomEasing.Linear,
             "easeIn" => ZoomEasing.EaseIn,
             "easeOut" => ZoomEasing.EaseOut,
+            "quadratic" => ZoomEasing.Quadratic,
+            "cubic" => ZoomEasing.Cubic,
+            "quintic" => ZoomEasing.Quintic,
+            "spring" => ZoomEasing.Spring,
             _ => ZoomEasing.Smooth,
         };
     }
@@ -39,6 +47,10 @@ public sealed class ZoomEasingConverter : JsonConverter<ZoomEasing>
             ZoomEasing.Linear => "linear",
             ZoomEasing.EaseIn => "easeIn",
             ZoomEasing.EaseOut => "easeOut",
+            ZoomEasing.Quadratic => "quadratic",
+            ZoomEasing.Cubic => "cubic",
+            ZoomEasing.Quintic => "quintic",
+            ZoomEasing.Spring => "spring",
             _ => "smooth",
         });
     }
