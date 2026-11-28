@@ -6,42 +6,34 @@
     xmlns:local="using:DogSC.App"
     Title="DogSC 编辑器">
 
+    <!--
+      浅色主题（对齐 macOS 版）：白色顶栏、浅灰预览底、白色时间线。
+      颜色一律引用 App.xaml 的设计令牌，不写新的十六进制灰阶。
+    -->
     <Grid
         x:Name="Root"
-        Background="#111216"
-        RequestedTheme="Dark"
+        Background="{StaticResource TokenSurfaceMutedBrush}"
+        RequestedTheme="Light"
         RowDefinitions="Auto,*,320">
-
-        <Grid.Resources>
-            <Style x:Key="EditorToolButton" TargetType="Button">
-                <Setter Property="Background" Value="#16FFFFFF" />
-                <Setter Property="BorderThickness" Value="0" />
-                <Setter Property="CornerRadius" Value="8" />
-                <Setter Property="Padding" Value="12,0" />
-                <Setter Property="MinHeight" Value="30" />
-                <Setter Property="FontSize" Value="12" />
-            </Style>
-            <Style x:Key="EditorQuietButton" BasedOn="{StaticResource EditorToolButton}" TargetType="Button">
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="Opacity" Value="0.85" />
-            </Style>
-        </Grid.Resources>
 
         <!--  顶栏：标题、播放控制、撤销重做  -->
         <Grid
             Padding="18,10"
-            Background="#1A1B20"
+            Background="{StaticResource TokenSurfaceBrush}"
+            BorderBrush="{StaticResource TokenHairlineBrush}"
+            BorderThickness="0,0,0,1"
             ColumnDefinitions="*,Auto,*">
             <StackPanel VerticalAlignment="Center" Spacing="2">
                 <TextBlock
                     x:Name="TitleText"
+                    FontFamily="{StaticResource AppHeadingFont}"
                     FontSize="14"
-                    FontWeight="SemiBold"
+                    Foreground="{StaticResource TokenInkBrush}"
                     Text="DogSC 编辑器" />
                 <TextBlock
                     x:Name="StatusText"
                     FontSize="11"
-                    Opacity="0.5"
+                    Foreground="{StaticResource TokenInkSecondaryBrush}"
                     Text="拖动片段两端裁切 · Ctrl+滚轮缩放" />
             </StackPanel>
 
@@ -56,7 +48,7 @@
                     Height="40"
                     Padding="0"
                     AutomationProperties.Name="播放或暂停"
-                    Background="#2F6BFF"
+                    Background="{StaticResource TokenAccentBrush}"
                     BorderThickness="0"
                     Click="PlayClick"
                     CornerRadius="20"
@@ -64,6 +56,7 @@
                     <FontIcon
                         x:Name="PlayIcon"
                         FontSize="15"
+                        Foreground="White"
                         Glyph="&#xE768;" />
                 </Button>
                 <TextBlock
@@ -71,6 +64,7 @@
                     VerticalAlignment="Center"
                     FontFamily="Consolas"
                     FontSize="14"
+                    Foreground="{StaticResource TokenInkBrush}"
                     Text="00:00 / 00:00" />
             </StackPanel>
 
@@ -85,30 +79,33 @@
                     Margin="0,0,8,0"
                     VerticalAlignment="Center"
                     FontSize="11"
-                    Opacity="0.4"
+                    Foreground="{StaticResource TokenInkTertiaryBrush}"
                     Text="尚未修改" />
                 <Button
                     x:Name="ExportButton"
                     Click="ExportClick"
                     Content="导出"
-                    Style="{StaticResource EditorToolButton}"
+                    Style="{StaticResource EditorPrimaryButton}"
                     ToolTipService.ToolTip="重编码并混音导出 MP4" />
                 <Button
                     x:Name="UndoButton"
                     Click="UndoClick"
-                    Content="撤销"
                     Style="{StaticResource EditorQuietButton}"
-                    ToolTipService.ToolTip="撤销（Ctrl+Z）" />
+                    ToolTipService.ToolTip="撤销（Ctrl+Z）">
+                    <FontIcon FontSize="14" Glyph="&#xE7A7;" />
+                </Button>
                 <Button
                     x:Name="RedoButton"
                     Click="RedoClick"
-                    Content="重做"
                     Style="{StaticResource EditorQuietButton}"
-                    ToolTipService.ToolTip="重做（Ctrl+Shift+Z）" />
+                    ToolTipService.ToolTip="重做（Ctrl+Shift+Z）">
+                    <FontIcon FontSize="14" Glyph="&#xE7A6;" />
+                </Button>
                 <Button
                     Click="CloseClick"
-                    Content="关闭"
-                    Style="{StaticResource EditorToolButton}" />
+                    Style="{StaticResource EditorToolButton}">
+                    <FontIcon FontSize="14" Glyph="&#xE711;" />
+                </Button>
             </StackPanel>
         </Grid>
 
@@ -116,8 +113,12 @@
         <Grid
             Grid.Row="1"
             Padding="24,14"
-            Background="#0A0B0E">
-            <Border Background="#000000" CornerRadius="10">
+            Background="{StaticResource TokenSurfaceMutedBrush}">
+            <Border
+                Background="#000000"
+                BorderBrush="{StaticResource TokenHairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="10">
                 <Grid x:Name="PreviewSurface">
                     <MediaPlayerElement
                         x:Name="Preview"
@@ -167,15 +168,15 @@
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
                 FontSize="12"
-                Foreground="#99FFFFFF"
+                Foreground="#991A1D21"
                 Text="正在载入预览…" />
         </Grid>
 
         <!--  时间线  -->
         <Grid
             Grid.Row="2"
-            Background="#16171B"
-            BorderBrush="#1FFFFFFF"
+            Background="{StaticResource TokenSurfaceBrush}"
+            BorderBrush="{StaticResource TokenHairlineBrush}"
             BorderThickness="0,1,0,0"
             RowDefinitions="44,*">
             <Grid
@@ -195,53 +196,67 @@
                     Content="删除"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="删除选中片段（Delete）" />
+
+                <Border
+                    Grid.Column="2"
+                    Width="1"
+                    Margin="2,6"
+                    HorizontalAlignment="Center"
+                    Background="{StaticResource TokenHairlineBrush}" />
                 <Button
                     x:Name="AddZoomButton"
-                    Grid.Column="2"
+                    Grid.Column="3"
                     Click="AddZoomClick"
                     Content="加缩放"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="在播放头处添加 2 秒缩放" />
                 <Button
                     x:Name="KeyframeButton"
-                    Grid.Column="3"
+                    Grid.Column="4"
                     Click="KeyframeClick"
                     Content="加关键帧"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="在播放头处添加或删除缩放关键帧" />
                 <Button
                     x:Name="AutoFollowButton"
-                    Grid.Column="4"
+                    Grid.Column="5"
                     Click="AutoFollowClick"
                     Content="自动跟随"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="自动生成运镜：跟随光标移动轨迹，或按点击位置推近（替换现有缩放）" />
+
+                <Border
+                    Grid.Column="6"
+                    Width="1"
+                    Margin="2,6"
+                    HorizontalAlignment="Center"
+                    Background="{StaticResource TokenHairlineBrush}" />
                 <Button
                     x:Name="AddMarkerButton"
-                    Grid.Column="5"
+                    Grid.Column="7"
                     Click="AddMarkerClick"
                     Content="加标记"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="在播放头处添加剪辑标记" />
                 <Button
                     x:Name="DeleteMarkerButton"
-                    Grid.Column="6"
+                    Grid.Column="8"
                     Click="DeleteMarkerClick"
                     Content="删标记"
                     Style="{StaticResource EditorQuietButton}"
                     ToolTipService.ToolTip="删除播放头附近的标记" />
 
                 <TextBlock
-                    Grid.Column="8"
+                    Grid.Column="9"
                     VerticalAlignment="Center"
                     FontSize="12"
-                    Opacity="0.55"
+                    Foreground="{StaticResource TokenInkSecondaryBrush}"
                     Text="速度" />
                 <ComboBox
                     x:Name="SpeedBox"
-                    Grid.Column="9"
+                    Grid.Column="10"
                     Width="82"
-                    MinHeight="30"
+                    MinHeight="32"
                     VerticalAlignment="Center"
                     AutomationProperties.Name="播放速度"
                     FontSize="12"
@@ -251,76 +266,81 @@
                     Grid.Column="11"
                     VerticalAlignment="Center"
                     FontSize="12"
-                    Opacity="0.55"
+                    Foreground="{StaticResource TokenInkSecondaryBrush}"
                     Text="缩放" />
                 <ComboBox
                     x:Name="ZoomBox"
                     Grid.Column="12"
                     Width="76"
-                    MinHeight="30"
+                    MinHeight="32"
                     VerticalAlignment="Center"
                     AutomationProperties.Name="缩放倍率"
                     FontSize="12"
                     ToolTipService.ToolTip="选中缩放片段的倍率" />
 
                 <TextBlock
-                    Grid.Column="14"
+                    Grid.Column="13"
                     VerticalAlignment="Center"
                     FontSize="12"
-                    Opacity="0.55"
+                    Foreground="{StaticResource TokenInkSecondaryBrush}"
                     Text="缓动" />
                 <ComboBox
                     x:Name="EasingBox"
-                    Grid.Column="15"
+                    Grid.Column="14"
                     Width="84"
-                    MinHeight="30"
+                    MinHeight="32"
                     VerticalAlignment="Center"
                     AutomationProperties.Name="缩放缓动"
                     FontSize="12"
                     ToolTipService.ToolTip="选中缩放片段的缓动方式" />
 
                 <Button
-                    Grid.Column="17"
+                    x:Name="ZoomOutButton"
+                    Grid.Column="15"
                     Click="ZoomOutClick"
-                    Content="−"
                     Style="{StaticResource EditorToolButton}"
-                    ToolTipService.ToolTip="缩小时间线" />
+                    ToolTipService.ToolTip="缩小时间线">
+                    <FontIcon FontSize="13" Glyph="&#xE71F;" />
+                </Button>
                 <Button
-                    Grid.Column="18"
+                    x:Name="ZoomInButton"
+                    Grid.Column="16"
                     Click="ZoomInClick"
-                    Content="+"
                     Style="{StaticResource EditorToolButton}"
-                    ToolTipService.ToolTip="放大时间线" />
+                    ToolTipService.ToolTip="放大时间线">
+                    <FontIcon FontSize="13" Glyph="&#xE8A3;" />
+                </Button>
 
                 <TextBlock
-                    Grid.Column="19"
+                    x:Name="HintText"
+                    Grid.Column="17"
                     Margin="8,0,0,0"
                     VerticalAlignment="Center"
                     FontSize="11"
-                    Opacity="0.35"
+                    Foreground="{StaticResource TokenInkTertiaryBrush}"
                     Text="拖动主轨片段重排 · 选中缩放后点击预览设焦点"
                     TextTrimming="CharacterEllipsis" />
                 <Button
                     x:Name="CanvasSettingsButton"
-                    Grid.Column="20"
+                    Grid.Column="18"
                     Click="CanvasSettingsClick"
                     Content="画面"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="画布比例、留白、背景、圆角与阴影" />
                 <Button
                     x:Name="CursorSettingsButton"
-                    Grid.Column="21"
+                    Grid.Column="19"
                     Click="CursorSettingsClick"
                     Content="光标"
                     Style="{StaticResource EditorToolButton}"
                     ToolTipService.ToolTip="光标大小、静止隐藏、时间校准与点击反馈" />
                 <TextBlock
                     x:Name="MarkerSummary"
-                    Grid.Column="22"
+                    Grid.Column="20"
                     Margin="10,0,0,0"
                     VerticalAlignment="Center"
                     FontSize="11"
-                    Opacity="0.55"
+                    Foreground="{StaticResource TokenInkSecondaryBrush}"
                     Text="标记 0" />
             </Grid>
 
@@ -333,27 +353,28 @@
         <Grid
             x:Name="ExportOverlay"
             Grid.RowSpan="3"
-            Background="#D90A0B0E"
+            Background="#B9F5F6F8"
             Visibility="Collapsed">
             <Border
                 Width="460"
                 Padding="24"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
-                Background="#1E2026"
-                BorderBrush="#33FFFFFF"
+                Background="{StaticResource TokenSurfaceBrush}"
+                BorderBrush="{StaticResource TokenHairlineBrush}"
                 BorderThickness="1"
-                CornerRadius="14">
+                CornerRadius="{StaticResource RadiusLarge}">
                 <StackPanel Spacing="14">
                     <TextBlock
                         x:Name="ExportTitle"
+                        FontFamily="{StaticResource AppHeadingFont}"
                         FontSize="16"
-                        FontWeight="SemiBold"
+                        Foreground="{StaticResource TokenInkBrush}"
                         Text="正在导出" />
                     <TextBlock
                         x:Name="ExportDetail"
                         FontSize="12"
-                        Opacity="0.55"
+                        Foreground="{StaticResource TokenInkSecondaryBrush}"
                         Text="准备中…"
                         TextTrimming="CharacterEllipsis" />
                     <ProgressBar
@@ -367,7 +388,7 @@
                             x:Name="ExportPercent"
                             VerticalAlignment="Center"
                             FontSize="12"
-                            Opacity="0.7"
+                            Foreground="{StaticResource TokenInkSecondaryBrush}"
                             Text="0%" />
                         <Button
                             x:Name="CancelExportButton"

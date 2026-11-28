@@ -6,9 +6,11 @@ using DogSC.Core.Project;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Windowing;
 using Windows.Graphics;
+using Windows.UI;
 
 namespace DogSC.App;
 
@@ -55,6 +57,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         IslandWindow.Configure(this);
+        ApplyBackdropIfSupported();
         _islandDpi = IslandWindow.GetDpi(this);
         IslandRoot.Loaded += OnIslandRootLoaded;
 
@@ -111,6 +114,28 @@ public sealed partial class MainWindow : Window
             // 收尾通常已在 Closing 中完成；这里兜底并等待同一收尾任务。
             try { await _controller.StopAsync(); } catch { }
         };
+    }
+
+    /// <summary>
+    /// Win11 上给浮岛挂 Mica 背景并把根底色改半透明，露出材质；
+    /// Win10 不支持 Mica，保持不透明深色底（无逐像素透明可用）。
+    /// </summary>
+    private void ApplyBackdropIfSupported()
+    {
+        if (Environment.OSVersion.Version.Build < 22000)
+        {
+            return;
+        }
+
+        try
+        {
+            SystemBackdrop = new MicaBackdrop();
+            IslandRoot.Background = new SolidColorBrush(Color.FromArgb(0xD2, 0x16, 0x17, 0x1B));
+        }
+        catch
+        {
+            // Mica 不可用（远程会话/驱动不支持）时保持原底色。
+        }
     }
 
     private void SetMode(CaptureSource mode)

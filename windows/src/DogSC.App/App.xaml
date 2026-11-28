@@ -7,6 +7,72 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
-        </ResourceDictionary>
+
+            <!--
+              设计令牌（浅色，对齐 macOS 版观感）：
+              灰阶四档 + 描边一档，圆角三档，全部颜色从这里引用，
+              不得在页面里写新的十六进制灰阶。
+            -->
+            <Color x:Key="TokenInkColor">#FF1A1D21</Color>
+            <Color x:Key="TokenInkSecondaryColor">#FF6B7178</Color>
+            <Color x:Key="TokenInkTertiaryColor">#FF9AA0A8</Color>
+            <Color x:Key="TokenSurfaceColor">#FFFFFFFF</Color>
+            <Color x:Key="TokenSurfaceMutedColor">#FFF5F6F8</Color>
+            <Color x:Key="TokenHairlineColor">#FFE4E7EB</Color>
+            <Color x:Key="TokenAccentColor">#FF2F6BFF</Color>
+            <Color x:Key="TokenRecordColor">#FFFF453A</Color>
+            <Color x:Key="TokenZoomPillColor">#FFE8F5E9</Color>
+            <Color x:Key="TokenZoomInkColor">#FF2E7D32</Color>
+
+            <SolidColorBrush x:Key="TokenInkBrush" Color="{StaticResource TokenInkColor}" />
+            <SolidColorBrush x:Key="TokenInkSecondaryBrush" Color="{StaticResource TokenInkSecondaryColor}" />
+            <SolidColorBrush x:Key="TokenInkTertiaryBrush" Color="{StaticResource TokenInkTertiaryColor}" />
+            <SolidColorBrush x:Key="TokenSurfaceBrush" Color="{StaticResource TokenSurfaceColor}" />
+            <SolidColorBrush x:Key="TokenSurfaceMutedBrush" Color="{StaticResource TokenSurfaceMutedColor}" />
+            <SolidColorBrush x:Key="TokenHairlineBrush" Color="{StaticResource TokenHairlineColor}" />
+            <SolidColorBrush x:Key="TokenAccentBrush" Color="{StaticResource TokenAccentColor}" />
+
+            <!-- 字体：阿里巴巴普惠体 3.0（随应用分发，不装系统） -->
+            <FontFamily x:Key="AppTextFont">ms-appx:///Fonts/AlibabaPuHuiTi-3-55-Regular.otf#Alibaba PuHuiTi 3.0</FontFamily>
+            <FontFamily x:Key="AppHeadingFont">ms-appx:///Fonts/AlibabaPuHuiTi-3-75-SemiBold.otf#Alibaba PuHuiTi 3.0</FontFamily>
+
+
+            <!-- Grid 不是 Control、没有 FontFamily：用隐式 TextBlock 样式全局套字体 -->
+            <Style
+                TargetType="TextBlock"
+                BasedOn="{StaticResource BodyTextBlockStyle}">
+                <Setter Property="FontFamily" Value="{StaticResource AppTextFont}" />
+            </Style>
+
+            <!-- 编辑器浅色工具栏按钮 -->
+            <Style
+                x:Key="EditorToolButton"
+                BasedOn="{StaticResource DefaultButtonStyle}"
+                TargetType="Button">
+                <Setter Property="Background" Value="{StaticResource TokenSurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource TokenHairlineBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Foreground" Value="{StaticResource TokenInkBrush}" />
+                <Setter Property="CornerRadius" Value="{StaticResource RadiusSmall}" />
+                <Setter Property="Padding" Value="12,4" />
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="FontSize" Value="12" />
+            </Style>
+            <Style
+                x:Key="EditorQuietButton"
+                BasedOn="{StaticResource EditorToolButton}"
+                TargetType="Button">
+                <Setter Property="Foreground" Value="{StaticResource TokenInkSecondaryBrush}" />
+            </Style>
+            <Style
+                x:Key="EditorPrimaryButton"
+                BasedOn="{StaticResource EditorToolButton}"
+                TargetType="Button">
+                <Setter Property="Background" Value="{StaticResource TokenInkBrush}" />
+                <Setter Property="Foreground" Value="White" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
+</ResourceDictionary>
     </Application.Resources>
 </Application>

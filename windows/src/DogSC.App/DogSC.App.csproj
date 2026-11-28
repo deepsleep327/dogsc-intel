@@ -33,6 +33,14 @@
   </ItemGroup>
 
   <!--
+    界面字体（阿里巴巴普惠体 3.0）：随应用分发、不安装到系统，
+    FontFamily 用 ms-appx 引用。许可随 Fonts/LICENSE.txt 分发。
+  -->
+  <ItemGroup>
+    <Content Include="Fonts\**\*.*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
     WinUI 的 .xbf 与 <程序集>.pri 只由标记编译目标复制到 bin，未登记进
     dotnet publish 的发布清单；缺了它们，发布版启动会崩溃（0xC000027B）。
     这里在发布清单计算完成后把这两类文件补进去。

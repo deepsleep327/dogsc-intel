@@ -7,8 +7,9 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <Grid Background="#16171B" ColumnDefinitions="96,*">
-        <Grid x:Name="Headers" Background="#131418">
+    <!--  浅色时间线：左侧轨道名一栏 + 右侧可横向滚动的绘制画布  -->
+    <Grid Background="#FFFFFFFF" ColumnDefinitions="96,*">
+        <Grid x:Name="Headers" Background="#FFF7F8FA">
             <Grid.RowDefinitions>
                 <RowDefinition Height="26" />
                 <RowDefinition Height="64" />
@@ -19,16 +20,16 @@
                 <RowDefinition Height="28" />
             </Grid.RowDefinitions>
 
-            <Border Grid.Row="0" BorderBrush="#18FFFFFF" BorderThickness="0,0,0,1" />
+            <Border Grid.Row="0" BorderBrush="#FFE4E7EB" BorderThickness="0,0,0,1" />
             <TextBlock
                 Grid.Row="0"
                 Margin="12,0,0,0"
                 VerticalAlignment="Center"
                 FontSize="10"
-                Opacity="0.4"
+                Foreground="#FF9AA0A8"
                 Text="时间" />
 
-            <Border Grid.Row="1" BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1" />
+            <Border Grid.Row="1" BorderBrush="#FFE4E7EB" BorderThickness="0,0,0,1" />
             <StackPanel
                 Grid.Row="1"
                 Margin="12,0"
@@ -38,13 +39,13 @@
                 <Rectangle
                     Width="3"
                     Height="15"
-                    Fill="#4C8DFF"
+                    Fill="#FF2F6BFF"
                     RadiusX="1.5"
                     RadiusY="1.5" />
-                <TextBlock FontSize="12" Text="主录屏" />
+                <TextBlock FontSize="12" Foreground="#FF1A1D21" Text="主录屏" />
             </StackPanel>
 
-            <Border Grid.Row="2" BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1" />
+            <Border Grid.Row="2" BorderBrush="#FFE4E7EB" BorderThickness="0,0,0,1" />
             <StackPanel
                 Grid.Row="2"
                 Margin="12,0"
@@ -55,13 +56,13 @@
                     x:Name="SystemAudioDot"
                     Width="3"
                     Height="13"
-                    Fill="#37C2A0"
+                    Fill="#FF26A69A"
                     RadiusX="1.5"
                     RadiusY="1.5" />
-                <TextBlock FontSize="12" Opacity="0.85" Text="系统声音" />
+                <TextBlock FontSize="12" Foreground="#FF1A1D21" Opacity="0.85" Text="系统声音" />
             </StackPanel>
 
-            <Border Grid.Row="3" BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1" />
+            <Border Grid.Row="3" BorderBrush="#FFE4E7EB" BorderThickness="0,0,0,1" />
             <StackPanel
                 Grid.Row="3"
                 Margin="12,0"
@@ -72,13 +73,13 @@
                     x:Name="MicrophoneDot"
                     Width="3"
                     Height="13"
-                    Fill="#E0A23A"
+                    Fill="#FFF9A825"
                     RadiusX="1.5"
                     RadiusY="1.5" />
-                <TextBlock FontSize="12" Opacity="0.85" Text="麦克风" />
+                <TextBlock FontSize="12" Foreground="#FF1A1D21" Opacity="0.85" Text="麦克风" />
             </StackPanel>
 
-            <Border Grid.Row="4" BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1" />
+            <Border Grid.Row="4" BorderBrush="#FFE4E7EB" BorderThickness="0,0,0,1" />
             <StackPanel
                 Grid.Row="4"
                 Margin="12,0"
@@ -89,13 +90,13 @@
                     x:Name="ZoomDot"
                     Width="3"
                     Height="13"
-                    Fill="#60A5FA"
+                    Fill="#FF43A047"
                     RadiusX="1.5"
                     RadiusY="1.5" />
-                <TextBlock FontSize="12" Opacity="0.85" Text="缩放" />
+                <TextBlock FontSize="12" Foreground="#FF1A1D21" Opacity="0.85" Text="缩放" />
             </StackPanel>
 
-            <Border Grid.Row="5" BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1" />
+            <Border Grid.Row="5" BorderBrush="#FFE4E7EB" BorderThickness="0,0,0,1" />
             <StackPanel
                 Grid.Row="5"
                 Margin="12,0"
@@ -106,13 +107,13 @@
                     x:Name="PointerDot"
                     Width="3"
                     Height="13"
-                    Fill="#C084FC"
+                    Fill="#FF7E57C2"
                     RadiusX="1.5"
                     RadiusY="1.5" />
-                <TextBlock FontSize="12" Opacity="0.85" Text="指针" />
+                <TextBlock FontSize="12" Foreground="#FF1A1D21" Opacity="0.85" Text="指针" />
             </StackPanel>
 
-            <Border Grid.Row="6" BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1" />
+            <Border Grid.Row="6" BorderBrush="#FFE4E7EB" BorderThickness="0,0,0,1" />
             <StackPanel
                 Grid.Row="6"
                 Margin="12,0"
@@ -122,17 +123,17 @@
                 <Rectangle
                     Width="7"
                     Height="7"
-                    Fill="#FFCC55"
+                    Fill="#FFFF9800"
                     RadiusX="1"
                     RadiusY="1" />
-                <TextBlock FontSize="12" Opacity="0.85" Text="标记" />
+                <TextBlock FontSize="12" Foreground="#FF1A1D21" Opacity="0.85" Text="标记" />
             </StackPanel>
         </Grid>
 
         <ScrollViewer
             x:Name="Scroller"
             Grid.Column="1"
-            Background="#16171B"
+            Background="#FFFFFFFF"
             HorizontalScrollBarVisibility="Auto"
             HorizontalScrollMode="Enabled"
             VerticalScrollBarVisibility="Disabled"

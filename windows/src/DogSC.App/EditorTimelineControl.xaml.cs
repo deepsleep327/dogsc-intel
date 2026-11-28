@@ -352,13 +352,13 @@ public sealed partial class EditorTimelineControl : UserControl
         DrawAudioSlices(
             _systemAudio,
             SystemAudioTop,
-            Color.FromArgb(0xFF, 0x37, 0xC2, 0xA0),
+            P.Rgb(0x26, 0xA6, 0x9A),
             _hasSystemAudio ? "音频已全部删除" : "未录制系统声音",
             _systemAudioPeaks);
         DrawAudioSlices(
             _microphone,
             MicrophoneTop,
-            Color.FromArgb(0xFF, 0xE0, 0xA2, 0x3A),
+            P.Rgb(0xF9, 0xA8, 0x25),
             _hasMicrophone ? "音频已全部删除" : "未录制麦克风",
             _microphonePeaks);
         DrawScreenClips();
@@ -370,12 +370,12 @@ public sealed partial class EditorTimelineControl : UserControl
 
     private void DrawTrackBackgrounds(double width)
     {
-        AddRectangle(0, RulerHeight, width, ScreenHeight, Brush(27, 29, 35), null, 0, 0);
-        AddRectangle(0, SystemAudioTop, width, AudioHeight, Brush(22, 24, 29), null, 0, 0);
-        AddRectangle(0, MicrophoneTop, width, AudioHeight, Brush(22, 24, 29), null, 0, 0);
-        AddRectangle(0, ZoomTop, width, ZoomHeight, Brush(21, 24, 30), null, 0, 0);
-        AddRectangle(0, PointerTop, width, PointerHeight, Brush(23, 22, 30), null, 0, 0);
-        AddRectangle(0, MarkerTop, width, MarkerHeight, Brush(19, 20, 25), null, 0, 0);
+        AddRectangle(0, RulerHeight, width, ScreenHeight, Brush(P.TrackBand), null, 0, 0);
+        AddRectangle(0, SystemAudioTop, width, AudioHeight, Brush(P.TrackBand), null, 0, 0);
+        AddRectangle(0, MicrophoneTop, width, AudioHeight, Brush(P.TrackBand), null, 0, 0);
+        AddRectangle(0, ZoomTop, width, ZoomHeight, Brush(P.TrackBand), null, 0, 0);
+        AddRectangle(0, PointerTop, width, PointerHeight, Brush(P.TrackBand), null, 0, 0);
+        AddRectangle(0, MarkerTop, width, MarkerHeight, Brush(P.TrackBand), null, 0, 0);
 
         foreach (double y in new[]
         {
@@ -393,7 +393,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 X2 = width,
                 Y1 = y,
                 Y2 = y,
-                Stroke = Brush(255, 255, 255, 18),
+                Stroke = Brush(P.Hairline),
                 StrokeThickness = 1,
             });
         }
@@ -401,7 +401,7 @@ public sealed partial class EditorTimelineControl : UserControl
 
     private void DrawRuler(double width)
     {
-        AddRectangle(0, 0, width, RulerHeight, Brush(12, 13, 16), null, 0, 0);
+        AddRectangle(0, 0, width, RulerHeight, Brush(P.Surface), null, 0, 0);
         double step = ChooseTickStep();
         for (double time = 0; time <= Duration + 1e-6; time += step)
         {
@@ -412,14 +412,14 @@ public sealed partial class EditorTimelineControl : UserControl
                 X2 = x,
                 Y1 = 15,
                 Y2 = RulerHeight,
-                Stroke = Brush(255, 255, 255, 55),
+                Stroke = Brush(P.HairlineStrong),
                 StrokeThickness = 1,
             });
             var label = new TextBlock
             {
                 Text = FormatTick(time, step),
                 FontSize = 10,
-                Foreground = Brush(176, 181, 194),
+                Foreground = Brush(P.InkTertiary),
             };
             Canvas.SetLeft(label, x + 4);
             Canvas.SetTop(label, 3);
@@ -470,9 +470,9 @@ public sealed partial class EditorTimelineControl : UserControl
                 RadiusX = 6,
                 RadiusY = 6,
                 Fill = selected
-                    ? Brush(53, 80, 122, hasThumbnails ? (byte)150 : (byte)255)
-                    : Brush(38, 51, 76, hasThumbnails ? (byte)110 : (byte)255),
-                Stroke = selected ? Brush(110, 160, 255) : Brush(68, 94, 136),
+                    ? Brush(P.ScreenClipSelected, hasThumbnails ? (byte)150 : (byte)255)
+                    : Brush(P.ScreenClip, hasThumbnails ? (byte)110 : (byte)255),
+                Stroke = selected ? Brush(P.ScreenClipSelectedBorder) : Brush(P.ScreenClipBorder),
                 StrokeThickness = selected ? 1.6 : 1,
             };
             Canvas.SetLeft(clip, x);
@@ -495,7 +495,7 @@ public sealed partial class EditorTimelineControl : UserControl
                     Text = $"片段 {index} · {FormatClipDuration(segment.OutputDuration)}"
                         + $" · {segment.PlaybackRate:0.##}×",
                     FontSize = 11,
-                    Foreground = Brush(232, 236, 244),
+                    Foreground = Brush(P.ScreenClipInk),
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     MaxWidth = Math.Max(width - 16, 4),
                 };
@@ -507,7 +507,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 {
                     Text = $"{FormatSourceTime(segment.SourceStart)} → {FormatSourceTime(segment.SourceEnd)}",
                     FontSize = 9.5,
-                    Foreground = Brush(180, 196, 224),
+                    Foreground = Brush(P.ScreenClipSubInk),
                     Opacity = 0.75,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     MaxWidth = Math.Max(width - 16, 4),
@@ -524,7 +524,7 @@ public sealed partial class EditorTimelineControl : UserControl
                     ScreenTop + 11,
                     4,
                     ScreenHeight - 22,
-                    Brush(185, 211, 255),
+                    Brush(P.ScreenHandle),
                     null,
                     2,
                     0);
@@ -533,7 +533,7 @@ public sealed partial class EditorTimelineControl : UserControl
                     ScreenTop + 11,
                     4,
                     ScreenHeight - 22,
-                    Brush(185, 211, 255),
+                    Brush(P.ScreenHandle),
                     null,
                     2,
                     0);
@@ -556,8 +556,8 @@ public sealed partial class EditorTimelineControl : UserControl
                 ScreenTop + 8,
                 dragWidth,
                 ScreenHeight - 16,
-                Brush(96, 165, 250, 90),
-                Brush(147, 197, 253, 200),
+                Brush(P.ScreenClipSelectedBorder, 90),
+                Brush(P.ScreenClipSelectedBorder, 200),
                 1.4,
                 6);
         }
@@ -606,7 +606,7 @@ public sealed partial class EditorTimelineControl : UserControl
             {
                 Text = emptyText,
                 FontSize = 10,
-                Foreground = Brush(160, 166, 178),
+                Foreground = Brush(P.InkTertiary),
                 Opacity = 0.55,
             };
             Canvas.SetLeft(empty, 12);
@@ -640,7 +640,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 {
                     Text = top < MicrophoneTop ? "系统声音" : "麦克风",
                     FontSize = 10,
-                    Foreground = Brush(12, 16, 18),
+                    Foreground = Brush(P.Ink),
                     Opacity = 0.75,
                     MaxWidth = Math.Max(width - 12, 4),
                     TextTrimming = TextTrimming.CharacterEllipsis,
@@ -749,8 +749,8 @@ public sealed partial class EditorTimelineControl : UserControl
                 ZoomTop + 6,
                 width,
                 ZoomHeight - 12,
-                selected ? Brush(37, 99, 235, 210) : Brush(30, 58, 138, 170),
-                selected ? Brush(147, 197, 253) : Brush(59, 130, 246),
+                selected ? Brush(P.ZoomPillSelected, 240) : Brush(P.ZoomPill, 235),
+                selected ? Brush(P.ZoomPillSelectedBorder) : Brush(P.ZoomPillBorder),
                 selected ? 1.6 : 1,
                 5);
 
@@ -759,11 +759,11 @@ public sealed partial class EditorTimelineControl : UserControl
                 var label = new TextBlock
                 {
                     Text = clip.HasKeyframes
-                        ? "关键帧"
-                        : $"{clip.Scale:0.##}×",
+                        ? "关键帧缩放"
+                        : $"{clip.Scale:0.##}× · 自动",
                     FontSize = 10,
                     FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    Foreground = Brush(226, 232, 240),
+                    Foreground = Brush(P.ZoomInk),
                     MaxWidth = Math.Max(width - 12, 4),
                     TextTrimming = TextTrimming.CharacterEllipsis,
                 };
@@ -811,8 +811,8 @@ public sealed partial class EditorTimelineControl : UserControl
                             new Point(keyframeX - 4, keyframeY),
                         },
                         Fill = active
-                            ? Brush(255, 204, 85)
-                            : Brush(226, 232, 240),
+                            ? Brush(P.MarkerDiamond)
+                            : Brush(P.ZoomKeyframe),
                     };
                     Surface.Children.Add(diamond);
                 }
@@ -833,8 +833,8 @@ public sealed partial class EditorTimelineControl : UserControl
                 ZoomTop + 6,
                 width,
                 ZoomHeight - 12,
-                Brush(37, 99, 235, 90),
-                Brush(96, 165, 250),
+                Brush(P.ScreenClipSelectedBorder, 90),
+                Brush(P.ScreenClipSelectedBorder),
                 1,
                 5);
             if (width > 42)
@@ -843,7 +843,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 {
                     Text = "新缩放",
                     FontSize = 10,
-                    Foreground = Brush(219, 234, 254),
+                    Foreground = Brush(P.ZoomInk),
                 };
                 Canvas.SetLeft(label, start * _pps + 7);
                 Canvas.SetTop(label, ZoomTop + 10);
@@ -859,7 +859,7 @@ public sealed partial class EditorTimelineControl : UserControl
             {
                 Text = "在此轨道拖动创建缩放",
                 FontSize = 10,
-                Foreground = Brush(160, 166, 178),
+                Foreground = Brush(P.InkTertiary),
                 Opacity = 0.55,
             };
             Canvas.SetLeft(hint, 12);
@@ -876,7 +876,7 @@ public sealed partial class EditorTimelineControl : UserControl
             {
                 Text = "未记录指针",
                 FontSize = 10,
-                Foreground = Brush(160, 166, 178),
+                Foreground = Brush(P.InkTertiary),
                 Opacity = 0.55,
             };
             Canvas.SetLeft(empty, 12);
@@ -898,7 +898,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 PointerTop + 11,
                 width,
                 8,
-                Brush(192, 132, 252, 80),
+                Brush(P.PointerLine, 90),
                 null,
                 0,
                 4);
@@ -913,7 +913,7 @@ public sealed partial class EditorTimelineControl : UserControl
             {
                 Width = 8,
                 Height = 8,
-                Fill = left ? Brush(192, 132, 252) : Brush(244, 114, 182),
+                Fill = left ? Brush(P.PointerDot) : Brush(P.PointerLine),
             };
             Canvas.SetLeft(dot, x - 4);
             Canvas.SetTop(dot, y - 4);
@@ -935,7 +935,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 X2 = x,
                 Y1 = RulerHeight,
                 Y2 = MarkerTop,
-                Stroke = Brush(255, 204, 85, 48),
+                Stroke = Brush(P.MarkerDiamond, 70),
                 StrokeThickness = 1,
                 StrokeDashArray = new DoubleCollection { 3, 4 },
             };
@@ -951,7 +951,7 @@ public sealed partial class EditorTimelineControl : UserControl
                     new Point(x, y + 5),
                     new Point(x - 5, y),
                 },
-                Fill = Brush(255, 204, 85),
+                Fill = Brush(P.MarkerDiamond),
             };
             Surface.Children.Add(diamond);
             ToolTipService.SetToolTip(
@@ -963,7 +963,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 Text = marker.Number.ToString(),
                 FontSize = 9,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = Brush(255, 214, 116),
+                Foreground = Brush(P.MarkerInk),
             };
             Canvas.SetLeft(label, x + 7);
             Canvas.SetTop(label, y - 7);
@@ -985,7 +985,7 @@ public sealed partial class EditorTimelineControl : UserControl
             X2 = x,
             Y1 = RulerHeight,
             Y2 = MarkerTop,
-            Stroke = Brush(255, 255, 255, 170),
+            Stroke = Brush(P.ScreenClipSelectedBorder, 170),
             StrokeThickness = 1,
         });
     }
@@ -999,7 +999,7 @@ public sealed partial class EditorTimelineControl : UserControl
             X2 = x,
             Y1 = 0,
             Y2 = TotalHeight,
-            Stroke = Brush(255, 98, 89),
+            Stroke = Brush(P.Playhead),
             StrokeThickness = 1.5,
         };
         Surface.Children.Add(_playheadLine);
@@ -1012,7 +1012,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 new Point(10, 0),
                 new Point(5, 7),
             },
-            Fill = Brush(255, 98, 89),
+            Fill = Brush(P.Playhead),
         };
         Canvas.SetLeft(_playheadHandle, Math.Max(x - 5, 0));
         Canvas.SetTop(_playheadHandle, 0);
@@ -1527,6 +1527,43 @@ public sealed partial class EditorTimelineControl : UserControl
         Canvas.SetLeft(rectangle, left);
         Canvas.SetTop(rectangle, top);
         Surface.Children.Add(rectangle);
+    }
+
+    /// <summary>
+    /// 时间线浅色调色板（对齐 macOS 版观感）。绘制代码只从这里取色，
+    /// 不再散落十六进制字面量；App.xaml 的 XAML 令牌与这里保持一致。
+    /// </summary>
+    private static class P
+    {
+        public static Color Rgb(byte r, byte g, byte b) => Color.FromArgb(255, r, g, b);
+
+        public static readonly Color Surface = Rgb(0xFF, 0xFF, 0xFF);
+        public static readonly Color TrackBand = Rgb(0xF7, 0xF8, 0xFA);
+        public static readonly Color Hairline = Rgb(0xE4, 0xE7, 0xEB);
+        public static readonly Color HairlineStrong = Rgb(0xD5, 0xD9, 0xDE);
+        public static readonly Color InkTertiary = Rgb(0x9A, 0xA0, 0xA8);
+        public static readonly Color Ink = Rgb(0x1A, 0x1D, 0x21);
+
+        public static readonly Color ScreenClip = Rgb(0xEA, 0xF2, 0xFF);
+        public static readonly Color ScreenClipSelected = Rgb(0xD6, 0xE4, 0xFF);
+        public static readonly Color ScreenClipBorder = Rgb(0xB9, 0xD2, 0xF8);
+        public static readonly Color ScreenClipSelectedBorder = Rgb(0x2F, 0x6B, 0xFF);
+        public static readonly Color ScreenClipInk = Rgb(0x1F, 0x4E, 0x96);
+        public static readonly Color ScreenClipSubInk = Rgb(0x5B, 0x7F, 0xB5);
+        public static readonly Color ScreenHandle = Rgb(0x8F, 0xB8, 0xF8);
+
+        public static readonly Color ZoomPill = Rgb(0xE8, 0xF5, 0xE9);
+        public static readonly Color ZoomPillSelected = Rgb(0xC8, 0xE6, 0xC9);
+        public static readonly Color ZoomPillBorder = Rgb(0xA5, 0xD6, 0xA7);
+        public static readonly Color ZoomPillSelectedBorder = Rgb(0x2E, 0x7D, 0x32);
+        public static readonly Color ZoomInk = Rgb(0x2E, 0x7D, 0x32);
+        public static readonly Color ZoomKeyframe = Rgb(0x43, 0xA0, 0x47);
+
+        public static readonly Color PointerLine = Rgb(0xB3, 0x9D, 0xDB);
+        public static readonly Color PointerDot = Rgb(0x7E, 0x57, 0xC2);
+        public static readonly Color MarkerDiamond = Rgb(0xFF, 0x98, 0x00);
+        public static readonly Color MarkerInk = Rgb(0xE6, 0x51, 0x00);
+        public static readonly Color Playhead = Rgb(0xFF, 0x45, 0x3A);
     }
 
     private static SolidColorBrush Brush(byte r, byte g, byte b, byte a = 255) =>
