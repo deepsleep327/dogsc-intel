@@ -231,6 +231,12 @@ struct RecorderSavePopover: View {
                             .buttonStyle(RecorderPlainPressButtonStyle(cornerRadius: 15))
                             .appButtonKeyboardFocus(in: Capsule())
                             .accessibilityValue(selected ? appLocalized("已选择") : "")
+                            .help(
+                                codec == .hevc
+                                    && !CaptureCodec.hardwareHEVCEncodingIsAvailable
+                                    ? "本机无 HEVC 硬件编码器，首帧会延迟约 20 秒，建议使用 H.264"
+                                    : codec.rawValue
+                            )
                         }
                     }
                     .padding(2)

@@ -1,4 +1,6 @@
+import CoreMedia
 import Foundation
+import VideoToolbox
 
 public enum OutputFrameRate: Int, CaseIterable, Codable, Identifiable, Sendable {
     case fps30 = 30
@@ -137,6 +139,45 @@ public enum CaptureCodec: String, Codable, CaseIterable, Identifiable, Sendable 
 
     public var id: String { rawValue }
 
+    /// Whether VideoToolbox can create a **hardware** HEVC compression session
+    /// on this machine. Computed once per process: Intel Macs with UHD 630 and
+    /// similar GPUs have no HEVC hardware encoder, while Apple Silicon does.
+    public static let hardwareHEVCEncodingIsAvailable: Bool = {
+        var session: VTCompressionSession?
+        let specification: [String: Any] = [
+            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
+                as String: true,
+        ]
+        let status = VTCompressionSessionCreate(
+            allocator: nil,
+            width: 1920,
+            height: 1080,
+            codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: specification as CFDictionary,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &session
+        )
+        if let session {
+            VTCompressionSessionInvalidate(session)
+        }
+        return status == noErr
+    }()
+
+    /// Recording default that never picks a software-only HEVC encoder.
+    ///
+    /// On machines without HEVC hardware encoding, the first
+    /// `AVAssetWriterInput.append` of an HEVC session can block the serial
+    /// writer queue for ~20 seconds while the software encoder initialises.
+    /// `waitForFirstFrame` is served from that same queue, so the UI stayed on
+    /// "正在等待首个屏幕帧…" for the whole period (and the 5 s timeout could
+    /// not fire either). H.264 hardware encoding starts immediately.
+    public static var hardwarePreferredDefault: CaptureCodec {
+        hardwareHEVCEncodingIsAvailable ? .hevc : .h264
+    }
+
     public var usesMOVContainer: Bool {
         self == .proRes422
     }
@@ -209,7 +250,7 @@ public struct CaptureConfiguration: Codable, Equatable, Sendable {
         deviceID: String? = nil,
         deviceName: String? = nil,
         captureFrameRate: OutputFrameRate = .fps60,
-        captureCodec: CaptureCodec = .hevc,
+        captureCodec: CaptureCodec = CaptureCodec.hardwarePreferredDefault,
         captureResolutionLimit: CaptureResolutionLimit = .native,
         hidesDesktopFiles: Bool = false,
         hidesDock: Bool = false,
