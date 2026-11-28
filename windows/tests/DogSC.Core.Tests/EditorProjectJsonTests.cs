@@ -1,12 +1,57 @@
+using System.Text;
 using System.Text.Json;
 using DogSC.Core.Editor;
 using DogSC.Core.Project;
+using DogSC.Core.Serialization;
 using Xunit;
 
 namespace DogSC.Core.Tests;
 
 public class EditorProjectJsonTests
 {
+    [Theory]
+    [InlineData("../outside.mp4")]
+    [InlineData("media/../../outside.mp4")]
+    [InlineData(@"C:\Windows\notepad.exe")]
+    [InlineData(@"\\server\share\outside.mp4")]
+    [InlineData("media/screen.mp4:stream")]
+    public void 媒体路径拒绝越出工程目录(string path)
+    {
+        Assert.Throws<JsonException>(() => new EditorMediaReference(path));
+    }
+
+    [Fact]
+    public void 媒体路径允许工程内相对路径()
+    {
+        var reference = new EditorMediaReference("media/screen-0001.mp4");
+
+        Assert.Equal("media/screen-0001.mp4", reference.RelativePath);
+    }
+
+    [Fact]
+    public void 原子保存覆盖旧文件且不残留临时文件()
+    {
+        string directory = Path.Combine(
+            Path.GetTempPath(),
+            "dogsc-atomic-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+
+        try
+        {
+            string path = Path.Combine(directory, "project.json");
+            File.WriteAllText(path, "旧内容");
+
+            AtomicFile.WriteAllText(path, "新内容", new UTF8Encoding(false));
+
+            Assert.Equal("新内容", File.ReadAllText(path, Encoding.UTF8));
+            Assert.Single(Directory.GetFiles(directory));
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { }
+        }
+    }
+
     [Fact]
     public void 工程JSON往返保持字段与中文标题()
     {

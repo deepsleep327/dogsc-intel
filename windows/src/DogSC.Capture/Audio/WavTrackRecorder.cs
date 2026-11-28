@@ -29,6 +29,9 @@ public sealed class WavTrackRecorder : IDisposable
 
     public long BytesWritten { get; private set; }
 
+    /// <summary>录制期间未能恢复的异常（设备失效、写盘失败或停止超时）。</summary>
+    public Exception? Error { get; private set; }
+
     public WaveFormat WaveFormat => _capture.WaveFormat;
 
     public static WavTrackRecorder StartSystemAudio(string outputPath)
@@ -85,13 +88,25 @@ public sealed class WavTrackRecorder : IDisposable
                 return;
             }
 
-            _writer.Write(args.Buffer, 0, args.BytesRecorded);
-            BytesWritten += args.BytesRecorded;
+            try
+            {
+                _writer.Write(args.Buffer, 0, args.BytesRecorded);
+                BytesWritten += args.BytesRecorded;
+            }
+            catch (Exception exception)
+            {
+                Error ??= exception;
+            }
         }
     }
 
     private void OnRecordingStopped(object? sender, StoppedEventArgs args)
     {
+        if (args.Exception is not null)
+        {
+            Error ??= args.Exception;
+        }
+
         _stopped.Set();
     }
 
@@ -105,11 +120,16 @@ public sealed class WavTrackRecorder : IDisposable
         try
         {
             _capture.StopRecording();
-            _stopped.Wait(TimeSpan.FromSeconds(3));
+            if (!_stopped.Wait(TimeSpan.FromSeconds(3)))
+            {
+                Error ??= new TimeoutException(
+                    "音频设备未在 3 秒内停止，录音可能被截断。");
+            }
         }
-        catch
+        catch (Exception exception)
         {
-            // 设备被拔出时停止可能抛错；仍然要关闭文件。
+            // 设备被拔出时停止可能抛错；记录后仍然要关闭文件。
+            Error ??= exception;
         }
 
         Dispose();

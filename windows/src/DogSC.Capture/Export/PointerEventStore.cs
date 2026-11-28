@@ -26,6 +26,11 @@ public static class PointerEventStore
         }
 
         var events = new List<PointerEventRecord>();
+        // 指针事件记录在录制时钟上；StartOffset - SourceStartTime 把它换算到视频时间线，
+        // 与音轨使用同一套首帧对齐规则。
+        double timeShift = reference is null
+            ? 0
+            : reference.StartOffset - reference.SourceStartTime;
         foreach (string line in File.ReadLines(path))
         {
             if (string.IsNullOrWhiteSpace(line))
@@ -40,7 +45,13 @@ public static class PointerEventStore
                     ProjectJson.Options);
                 if (record is not null)
                 {
-                    events.Add(record);
+                    events.Add(timeShift == 0
+                        ? record
+                        : new PointerEventRecord(
+                            record.Time + timeShift,
+                            record.Location,
+                            record.Kind,
+                            record.Modifiers));
                 }
             }
             catch (JsonException)

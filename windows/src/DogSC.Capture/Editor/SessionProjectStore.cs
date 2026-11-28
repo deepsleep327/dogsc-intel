@@ -82,6 +82,13 @@ public static class SessionProjectStore
             throw new JsonException("录制清单缺少屏幕视频路径。");
         }
 
+        // 视频源时间 0 对应首帧，而音轨/指针偏移以录制时钟为基准；
+        // 减去屏幕起点后，三轨才会在导出时间线上对齐。旧清单没有该字段时按 0 处理。
+        double screenStart = manifest.Tracks.ScreenStart is { } value
+            && double.IsFinite(value)
+            ? Math.Max(value, 0)
+            : 0;
+
         return EditorProject.Create(
             manifest.Title,
             manifest.CreatedAt,
@@ -93,21 +100,38 @@ public static class SessionProjectStore
                 systemAudio: CreateAudioReference(
                     directory,
                     manifest.Media.SystemAudio,
-                    manifest.Tracks.SystemAudioStart),
+                    AlignTrack(manifest.Tracks.SystemAudioStart, screenStart)),
                 microphone: CreateAudioReference(
                     directory,
                     manifest.Media.Microphone,
-                    manifest.Tracks.MicrophoneStart),
+                    AlignTrack(manifest.Tracks.MicrophoneStart, screenStart)),
                 pointerEvents: CreateAuxiliary(
                     manifest.Media.PointerEvents,
-                    manifest.Tracks.PointerStart)),
+                    AlignTrack(manifest.Tracks.PointerStart, screenStart))),
             manifest.RecordingMarkers);
+    }
+
+    /// <summary>
+    /// 把录制时钟上的轨道起点换算到视频时间线：晚于首帧的部分作为输出起点，
+    /// 早于首帧的部分作为素材开头要跳过的时长。
+    /// </summary>
+    private static (double StartOffset, double SourceStartTime) AlignTrack(
+        double? clockStart,
+        double screenStart)
+    {
+        if (clockStart is not { } value || !double.IsFinite(value))
+        {
+            return (0, 0);
+        }
+
+        double delta = value - screenStart;
+        return delta >= 0 ? (delta, 0) : (0, -delta);
     }
 
     private static EditorMediaReference? CreateAudioReference(
         string directory,
         string? relativePath,
-        double? start)
+        (double StartOffset, double SourceStartTime) alignment)
     {
         if (string.IsNullOrWhiteSpace(relativePath))
         {
@@ -121,9 +145,15 @@ public static class SessionProjectStore
             return null;
         }
 
+        if (alignment.SourceStartTime >= duration)
+        {
+            return null;
+        }
+
         return new EditorMediaReference(
             relativePath,
-            startOffset: start ?? 0,
+            startOffset: alignment.StartOffset,
+            sourceStartTime: alignment.SourceStartTime,
             duration: duration);
     }
 
@@ -145,11 +175,16 @@ public static class SessionProjectStore
         }
     }
 
-    private static EditorMediaReference? CreateAuxiliary(string? path, double? start)
+    private static EditorMediaReference? CreateAuxiliary(
+        string? path,
+        (double StartOffset, double SourceStartTime) alignment)
     {
         return string.IsNullOrWhiteSpace(path)
             ? null
-            : new EditorMediaReference(path, startOffset: start ?? 0);
+            : new EditorMediaReference(
+                path,
+                startOffset: alignment.StartOffset,
+                sourceStartTime: alignment.SourceStartTime);
     }
 
     private static EditorProject ValidateMedia(EditorProject project, string directory)

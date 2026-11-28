@@ -12,6 +12,62 @@ namespace DogSC.Capture.Tests;
 public class SessionProjectStoreTests
 {
     [Fact]
+    public void 音轨与指针偏移按视频首帧对齐()
+    {
+        using var session = new TempSession();
+        session.WriteVideo();
+        session.WriteWav("media/system-audio.wav", seconds: 2);
+        session.WriteWav("media/microphone.wav", seconds: 2);
+        session.WriteManifest(
+            duration: 3,
+            systemAudio: "media/system-audio.wav",
+            microphone: "media/microphone.wav",
+            screenStart: 0.02);
+
+        EditorProject project = SessionProjectStore.LoadOrCreate(session.Path);
+
+        Assert.Equal(0.03, project.Media.SystemAudio!.StartOffset, precision: 6);
+        Assert.Equal(0.06, project.Media.Microphone!.StartOffset, precision: 6);
+        Assert.Equal(0, project.Media.PointerEvents!.StartOffset, precision: 6);
+        Assert.Equal(0.01, project.Media.PointerEvents.SourceStartTime, precision: 6);
+    }
+
+    [Fact]
+    public void 早于视频首帧的音轨跳过开头而不是延后播放()
+    {
+        using var session = new TempSession();
+        session.WriteVideo();
+        session.WriteWav("media/system-audio.wav", seconds: 2);
+        session.WriteManifest(
+            duration: 3,
+            systemAudio: "media/system-audio.wav",
+            screenStart: 0.5,
+            pointerStart: 0.1,
+            systemAudioStart: 0.2);
+
+        EditorProject project = SessionProjectStore.LoadOrCreate(session.Path);
+
+        Assert.Equal(0, project.Media.SystemAudio!.StartOffset, precision: 6);
+        Assert.Equal(0.3, project.Media.SystemAudio.SourceStartTime, precision: 6);
+        Assert.Equal(0.4, project.Media.PointerEvents!.SourceStartTime, precision: 6);
+    }
+
+    [Fact]
+    public void 旧清单没有屏幕起点时保持原有偏移()
+    {
+        using var session = new TempSession();
+        session.WriteVideo();
+        session.WriteWav("media/system-audio.wav", seconds: 2);
+        session.WriteManifest(
+            duration: 3,
+            systemAudio: "media/system-audio.wav");
+
+        EditorProject project = SessionProjectStore.LoadOrCreate(session.Path);
+
+        Assert.Equal(0.05, project.Media.SystemAudio!.StartOffset, precision: 6);
+    }
+
+    [Fact]
     public void 首次打开会话生成工程并记录音轨时长()
     {
         using var session = new TempSession();
@@ -132,7 +188,10 @@ public class SessionProjectStoreTests
             double duration,
             string? systemAudio = null,
             string? microphone = null,
-            IReadOnlyList<RecordingMarker>? markers = null)
+            IReadOnlyList<RecordingMarker>? markers = null,
+            double? screenStart = null,
+            double pointerStart = 0.01,
+            double systemAudioStart = 0.05)
         {
             var manifest = new RecordingSessionManifest
             {
@@ -168,9 +227,10 @@ public class SessionProjectStoreTests
                 },
                 Tracks = new RecordingTrackOffsets
                 {
-                    SystemAudioStart = systemAudio is null ? null : 0.05,
+                    ScreenStart = screenStart,
+                    SystemAudioStart = systemAudio is null ? null : systemAudioStart,
                     MicrophoneStart = microphone is null ? null : 0.08,
-                    PointerStart = 0.01,
+                    PointerStart = pointerStart,
                 },
                 Duration = duration,
                 RecordingMarkers = markers ?? [],

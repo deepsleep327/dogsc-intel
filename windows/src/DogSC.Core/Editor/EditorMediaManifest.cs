@@ -21,6 +21,12 @@ public sealed record EditorMediaReference
             throw new JsonException("媒体引用缺少相对路径。");
         }
 
+        if (!IsSafeRelativePath(relativePath))
+        {
+            throw new JsonException(
+                $"媒体引用必须是工程目录内的相对路径：{relativePath}");
+        }
+
         RelativePath = relativePath;
         StartOffset = double.IsFinite(startOffset) ? Math.Max(startOffset, 0) : 0;
         SourceStartTime =
@@ -45,6 +51,26 @@ public sealed record EditorMediaReference
     [JsonPropertyName("duration")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? Duration { get; }
+
+    private static bool IsSafeRelativePath(string path)
+    {
+        // 拒绝绝对路径、盘符/备用数据流和任何向上一级目录的片段，
+        // 防止打开外部工程时读取录制目录之外的文件。
+        if (Path.IsPathRooted(path) || path.Contains(':'))
+        {
+            return false;
+        }
+
+        foreach (string segment in path.Split('/', '\\'))
+        {
+            if (segment == "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 /// <summary>录制工程的媒体清单。</summary>

@@ -82,9 +82,9 @@ public sealed class ScreenCaptureEngine : IDisposable
         {
             // 构造中途失败时释放已创建的 D3D/WinRT 对象，不留 GC 兜底的引用。
             try { _session?.Dispose(); } catch { }
-            _session = null;
+            _session = null!;
             try { _pool?.Dispose(); } catch { }
-            _pool = null;
+            _pool = null!;
             try { _rtDevice?.Dispose(); } catch { }
             try { _context?.Dispose(); } catch { }
             try { _device?.Dispose(); } catch { }

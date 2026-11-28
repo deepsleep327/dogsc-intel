@@ -227,6 +227,14 @@ public static class TimelineExporter
                                 project.Cursor.IdleDelay) is { } pointer
                             && TransformPointer(pointer, zoom) is { } adjusted)
                         {
+                            // 没做缩放时 bgra 可能直接指向解码器的复用缓冲；
+                            // 光标是原地绘制，必须先复制，避免同一源帧被
+                            // 多个输出帧重复叠加光标/点击波纹。
+                            if (!needsScale && zoom.IsIdentity)
+                            {
+                                bgra = (byte[])bgra.Clone();
+                            }
+
                             // 画布模式下光标画在内容帧上，随圆角一起裁切。
                             CursorRenderer.Draw(
                                 bgra,

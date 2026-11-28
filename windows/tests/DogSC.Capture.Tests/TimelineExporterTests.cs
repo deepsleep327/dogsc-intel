@@ -467,6 +467,26 @@ public class TimelineExporterTests
         Assert.Equal(PointerEventKind.LeftClick, events[1].Kind);
     }
 
+    [Fact]
+    public void 指针事件按参考偏移换算到视频时间线()
+    {
+        using var session = new ExportTestSession();
+        session.WriteRawPointerEvents(
+            """
+            {"time":0.8,"location":{"x":0.2,"y":0.2},"kind":"move","modifiers":[]}
+            """);
+
+        var reference = new EditorMediaReference(
+            "events/pointer.jsonl",
+            startOffset: 0,
+            sourceStartTime: 0.25);
+
+        var events = PointerEventStore.Load(session.Path, reference);
+
+        PointerEventRecord record = Assert.Single(events);
+        Assert.Equal(0.55, record.Time, precision: 6);
+    }
+
     private static int MaxBrightness(
         byte[] bgra,
         int width,

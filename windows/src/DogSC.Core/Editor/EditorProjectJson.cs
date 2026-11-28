@@ -69,13 +69,7 @@ public static class EditorProjectJson
 
     public static void Save(string path, EditorProject project)
     {
-        string? directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        File.WriteAllText(
+        AtomicFile.WriteAllText(
             path,
             Serialize(project),
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));

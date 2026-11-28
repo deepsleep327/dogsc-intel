@@ -28,6 +28,7 @@ public sealed class RecordingSession : IDisposable
     private ScreenCaptureEngine? _engine;
     private double? _systemAudioStart;
     private double? _microphoneStart;
+    private double _screenStart;
     private double _pointerStart;
     private DateTimeOffset _createdAt;
     private string _videoPath = string.Empty;
@@ -117,6 +118,7 @@ public sealed class RecordingSession : IDisposable
             ? _options.Target.Handle
             : IntPtr.Zero;
 
+        _screenStart = _clock.ElapsedSeconds;
         _engine = new ScreenCaptureEngine(_writer, crop, monitor, window);
     }
 
@@ -170,22 +172,34 @@ public sealed class RecordingSession : IDisposable
 
         // 先停全部采集轨道与编码引擎，再计量时长与帧数：
         // 引擎收尾还会写入尾帧，提前停止时钟会让 manifest 时长略小于实际媒体时长。
-        try { _engine?.Stop(); } catch { }
-        try { _engine?.Dispose(); } catch { }
+        var warnings = new List<string>();
+        try { _engine?.Stop(); }
+        catch (Exception exception) { warnings.Add($"屏幕采集停止失败：{exception.Message}"); }
+
+        string? captureError = _engine?.LastFrameError;
+        try { _engine?.Dispose(); }
+        catch (Exception exception) { warnings.Add($"屏幕采集释放失败：{exception.Message}"); }
         _engine = null;
+        if (!string.IsNullOrWhiteSpace(captureError))
+        {
+            string summary = captureError.Split('\n')[0].Trim();
+            warnings.Add($"屏幕采集中断：{summary}");
+        }
 
         long frameCount = _writer?.FrameCount ?? 0;
 
-        try { _writer?.Dispose(); } catch { }
+        try { _writer?.Dispose(); }
+        catch (Exception exception) { warnings.Add($"视频编码器收尾失败：{exception.Message}"); }
         _writer = null;
 
-        try { _systemAudio?.Stop(); } catch { }
+        StopAudioTrack(_systemAudio, "系统声音", warnings);
         _systemAudio = null;
 
-        try { _microphone?.Stop(); } catch { }
+        StopAudioTrack(_microphone, "麦克风", warnings);
         _microphone = null;
 
-        try { _pointer?.Stop(); } catch { }
+        try { _pointer?.Stop(); }
+        catch (Exception exception) { warnings.Add($"指针事件收尾失败：{exception.Message}"); }
         _pointer = null;
 
         _clock.Stop();
@@ -226,6 +240,7 @@ public sealed class RecordingSession : IDisposable
             },
             Tracks = new RecordingTrackOffsets
             {
+                ScreenStart = _screenStart,
                 SystemAudioStart = _systemAudioStart,
                 MicrophoneStart = _microphoneStart,
                 PointerStart = _pointerStart,
@@ -235,10 +250,19 @@ public sealed class RecordingSession : IDisposable
         };
 
         string manifestPath = Path.Combine(package, "session.json");
-        File.WriteAllText(
+        AtomicFile.WriteAllText(
             manifestPath,
             JsonSerializer.Serialize(manifest, ProjectJson.IndentedOptions),
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        if (frameCount <= 0
+            || !File.Exists(_videoPath)
+            || new FileInfo(_videoPath).Length == 0)
+        {
+            throw new InvalidOperationException(
+                "录制没有产生任何视频画面，可能采集被系统中断；"
+                + "会话目录已保留，可在其中查看 session.json 与媒体文件。");
+        }
 
         _result = new RecordingResult(
             package,
@@ -247,8 +271,30 @@ public sealed class RecordingSession : IDisposable
             _systemAudioStart is null ? null : _systemAudioPath,
             _microphoneStart is null ? null : _microphonePath,
             _pointerPath,
-            frameCount);
+            frameCount)
+        {
+            Warnings = warnings,
+        };
         return _result;
+    }
+
+    private static void StopAudioTrack(
+        WavTrackRecorder? track,
+        string name,
+        List<string> warnings)
+    {
+        if (track is null)
+        {
+            return;
+        }
+
+        try { track.Stop(); }
+        catch (Exception exception) { warnings.Add($"{name}停止失败：{exception.Message}"); }
+
+        if (track.Error is { } error)
+        {
+            warnings.Add($"{name}录制异常：{error.Message}");
+        }
     }
 
     public void Dispose()

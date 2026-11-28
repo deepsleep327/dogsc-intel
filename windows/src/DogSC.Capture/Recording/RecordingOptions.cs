@@ -80,6 +80,11 @@ public sealed record RecordingMediaFiles
 
 public sealed record RecordingTrackOffsets
 {
+    /// <summary>屏幕视频首帧在录制时钟上的起点，用于对齐音频与指针轨。</summary>
+    [JsonPropertyName("screenStart")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ScreenStart { get; init; }
+
     [JsonPropertyName("systemAudioStart")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? SystemAudioStart { get; init; }
@@ -130,4 +135,8 @@ public sealed record RecordingResult(
     string? SystemAudioPath,
     string? MicrophonePath,
     string PointerEventsPath,
-    long VideoFrameCount);
+    long VideoFrameCount)
+{
+    /// <summary>录制过程中未能恢复的轨道异常，供界面提示。</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
