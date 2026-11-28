@@ -215,7 +215,7 @@
                     Click="AutoFollowClick"
                     Content="自动跟随"
                     Style="{StaticResource EditorToolButton}"
-                    ToolTipService.ToolTip="按点击位置自动生成缩放包络（替换现有缩放）" />
+                    ToolTipService.ToolTip="自动生成运镜：跟随光标移动轨迹，或按点击位置推近（替换现有缩放）" />
                 <Button
                     x:Name="AddMarkerButton"
                     Grid.Column="5"

@@ -21,6 +21,7 @@ public sealed class PointerEventRecorder : IDisposable
     private readonly RecordingClock _clock;
     private readonly Graphics.PixelRect _frame;
     private readonly Action _markerRequested;
+    private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private readonly StreamWriter _writer;
     private readonly Thread _hookThread;
     private readonly Thread _writerThread;
@@ -205,7 +206,29 @@ public sealed class PointerEventRecorder : IDisposable
 
     private void RecordClick(NativeMethods.Point point, PointerEventKind kind)
     {
+        // 点击落在本进程窗口（浮岛、编辑器、对话框）上属于控制交互：
+        // 录制按钮、停止键这些点击不应进入指针轨，否则自动运镜会把
+        // 停止键当作内容焦点（真实案例：唯一一次点击是片尾点停止）。
+        if (IsOwnProcessWindow(point))
+        {
+            return;
+        }
+
         Enqueue(point, kind, _clock.ElapsedSeconds);
+    }
+
+    private bool IsOwnProcessWindow(NativeMethods.Point point)
+    {
+        IntPtr window = NativeMethods.WindowFromPoint(point);
+        if (window == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        window = NativeMethods.GetAncestor(window, NativeMethods.GA_ROOT);
+        return window != IntPtr.Zero
+            && NativeMethods.GetWindowThreadProcessId(window, out uint processId) != 0
+            && processId == _ownProcessId;
     }
 
     private void Enqueue(NativeMethods.Point point, PointerEventKind kind, double time)

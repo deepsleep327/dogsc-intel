@@ -29,8 +29,6 @@ public static class AutoZoomPlanner
 
     private const double Epsilon = 1e-6;
 
-    private const double MinimumClipDuration = 0.05;
-
     /// <summary>在指定时间线上生成自动跟随的缩放片段（输出时钟）。</summary>
     public static IReadOnlyList<ZoomClip> Plan(
         TimelineMap map,
@@ -162,6 +160,190 @@ public static class AutoZoomPlanner
             events,
             result,
             ActivityIdleGap);
+        return ClampToDuration(result, sourceDuration);
+    }
+
+    /// <summary>光标活动断流多久后算作一段跟随活动结束。</summary>
+    public const double FollowIdleGap = 2.0;
+
+    /// <summary>跟随活动结束后的额外停留时长。</summary>
+    public const double FollowSettleHold = 0.55;
+
+    /// <summary>跟随包络焦点关键帧的采样间隔。</summary>
+    public const double FollowSampleInterval = 0.4;
+
+    /// <summary>跟随焦点的一阶平滑系数（0–1，越小越柔和）。</summary>
+    public const double FollowSmoothing = 0.35;
+
+    /// <summary>光标活动跨度低于该值不成段，避免轻微抖动触发运镜。</summary>
+    public const double FollowMinimumSpan = 0.3;
+
+    /// <summary>打开工程时自动选跟随模式所需的最低移动事件数。</summary>
+    public const int FollowMinimumMoves = 12;
+
+    /// <summary>
+    /// 跟随光标规划（输出时钟）：光标活跃（移动或点击）期间镜头以固定倍率
+    /// 平滑追焦光标位置，断流后停留片刻回落。与点击规划互为替代——同一次
+    /// 生成只选其一，避免两类包络交叠。
+    /// </summary>
+    public static IReadOnlyList<ZoomClip> PlanFollow(
+        TimelineMap map,
+        IReadOnlyList<PointerEventRecord> events,
+        double zoomScale = DefaultZoomScale,
+        ZoomEasing easing = ZoomEasing.Linear)
+    {
+        ArgumentNullException.ThrowIfNull(map);
+        ArgumentNullException.ThrowIfNull(events);
+
+        IReadOnlyList<ZoomClip> sourceClips = PlanFollowSourceClips(
+            events,
+            zoomScale,
+            easing,
+            map.FullSourceDuration);
+        if (sourceClips.Count == 0)
+        {
+            return [];
+        }
+
+        TimelineMap identity = TimelineMap.Create(
+            SourceSequence.CreateFullRecording(),
+            map.FullSourceDuration);
+        return ZoomClipTransforms.Remap(sourceClips, identity, map);
+    }
+
+    /// <summary>在源时钟上规划跟随片段。</summary>
+    public static IReadOnlyList<ZoomClip> PlanFollowSourceClips(
+        IReadOnlyList<PointerEventRecord> events,
+        double zoomScale = DefaultZoomScale,
+        ZoomEasing easing = ZoomEasing.Linear,
+        double sourceDuration = double.PositiveInfinity)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+
+        double scale = Math.Clamp(
+            double.IsFinite(zoomScale) ? zoomScale : DefaultZoomScale,
+            ZoomClip.MinimumScale,
+            ZoomClip.MaximumScale);
+        double transition = ZoomTrack.EaseDuration;
+        double prep = transition * 0.18;
+        NormalizedPoint center = new(0.5, 0.5);
+
+        // 移动与点击都算活动：点击本身也是「光标在此处关注」的信号。
+        List<PointerEventRecord> activity = events
+            .Where(item => item.Kind
+                is PointerEventKind.Move
+                or PointerEventKind.LeftClick
+                or PointerEventKind.RightClick)
+            .Where(item => double.IsFinite(item.Time)
+                && item.Time >= 0
+                && double.IsFinite(item.Location.X)
+                && double.IsFinite(item.Location.Y))
+            .OrderBy(item => item.Time)
+            .ToList();
+        if (activity.Count == 0)
+        {
+            return [];
+        }
+
+        var result = new List<ZoomClip>();
+        double earliestNextStart = 0;
+        int segmentStart = 0;
+        for (int index = 1; index <= activity.Count; index++)
+        {
+            bool isLast = index == activity.Count;
+            if (!isLast
+                && activity[index].Time - activity[index - 1].Time <= FollowIdleGap)
+            {
+                continue;
+            }
+
+            // [segmentStart, index) 是一段连续活动：断流即切分。
+            List<PointerEventRecord> segment = activity.GetRange(segmentStart, index - segmentStart);
+            segmentStart = index;
+            double span = segment[^1].Time - segment[0].Time;
+            if (span < FollowMinimumSpan)
+            {
+                continue;
+            }
+
+            double start = Math.Max(Math.Max(segment[0].Time - prep, earliestNextStart), 0);
+            double holdEnd = segment[^1].Time + FollowSettleHold;
+            double end = holdEnd + transition;
+            if (end - start <= transition + Epsilon)
+            {
+                earliestNextStart = Math.Max(earliestNextStart, segment[^1].Time);
+                continue;
+            }
+
+            // 段内对光标位置做一阶 EMA 平滑，得到每个事件时刻的追焦焦点。
+            var smoothed = new List<(double Time, NormalizedPoint Focus)>(segment.Count);
+            NormalizedPoint smoothedFocus = segment[0].Location;
+            foreach (PointerEventRecord item in segment)
+            {
+                smoothedFocus = new NormalizedPoint(
+                    smoothedFocus.X + FollowSmoothing * (item.Location.X - smoothedFocus.X),
+                    smoothedFocus.Y + FollowSmoothing * (item.Location.Y - smoothedFocus.Y));
+                smoothed.Add((item.Time, smoothedFocus.Constrained(DefaultSafeInset)));
+            }
+
+            var keyframes = new List<ZoomKeyframe>
+            {
+                new(0, 1, center.X, center.Y),
+            };
+            NormalizedPoint lastKeyframeFocus = center;
+            void AddFocus(double localTime, NormalizedPoint focus)
+            {
+                // 时间必须严格递增；焦点几乎没动时不重复出关键帧。
+                if (keyframes[^1].Time >= localTime - Epsilon)
+                {
+                    return;
+                }
+
+                if (Math.Abs(focus.X - lastKeyframeFocus.X) < 0.015
+                    && Math.Abs(focus.Y - lastKeyframeFocus.Y) < 0.015)
+                {
+                    return;
+                }
+
+                keyframes.Add(new ZoomKeyframe(localTime, scale, focus.X, focus.Y));
+                lastKeyframeFocus = focus;
+            }
+
+            int cursor = 0;
+            for (double localTime = transition; localTime < span; localTime += FollowSampleInterval)
+            {
+                double sourceTime = segment[0].Time + localTime;
+                while (cursor + 1 < smoothed.Count
+                    && smoothed[cursor + 1].Time <= sourceTime)
+                {
+                    cursor++;
+                }
+
+                AddFocus(localTime, smoothed[cursor].Focus);
+            }
+
+            // 停留在最后平滑位置再回落：光标停住时镜头不会立刻跳走。
+            NormalizedPoint settleFocus = smoothed[^1].Focus;
+            double holdLocal = holdEnd - start;
+            if (keyframes[^1].Time < holdLocal - Epsilon)
+            {
+                keyframes.Add(new ZoomKeyframe(holdLocal, scale, settleFocus.X, settleFocus.Y));
+            }
+
+            keyframes.Add(new ZoomKeyframe(end - start, 1, center.X, center.Y));
+
+            result.Add(new ZoomClip(
+                Guid.NewGuid(),
+                start,
+                end - start,
+                scale,
+                keyframes[1].FocusX,
+                keyframes[1].FocusY,
+                easing,
+                keyframes));
+            earliestNextStart = end;
+        }
+
         return ClampToDuration(result, sourceDuration);
     }
 
@@ -352,7 +534,10 @@ public static class AutoZoomPlanner
             }
 
             double duration = Math.Min(clip.EndTime, sourceDuration) - clip.StartTime;
-            if (duration > MinimumClipDuration)
+            // 短于入场过渡的残段连放大都来不及完成：裁剪后关键帧只剩 t=0 的
+            // 1× 帧，播放时完全不可见，只会污染缩放轨（真实案例：片尾点
+            // 停止键被规划成 0.29s 的空壳）。比截断到片尾更彻底，整条丢弃。
+            if (duration > ZoomTrack.EaseDuration)
             {
                 // 裁短的同时同步裁剪关键帧：越界的关键帧会让 ZoomTrack.Create
                 // 直接抛 InvalidClip，公开 API 不能返回违反不变量的片段。

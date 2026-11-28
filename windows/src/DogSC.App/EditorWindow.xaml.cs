@@ -1869,19 +1869,44 @@ public sealed partial class EditorWindow : Window
             return;
         }
 
-        IReadOnlyList<ZoomClip> planned = AutoZoomPlanner.Plan(_map, _pointerEvents);
+        // 按录制内容自动选规划方式：有点击走点击推近（macOS 版行为），
+        // 只有移动走跟随光标；两者都没有就不生成。
+        IReadOnlyList<ZoomClip> planned;
+        string message;
+        int clickCount = _pointerEvents.Count(item =>
+            item.Kind is PointerEventKind.LeftClick or PointerEventKind.RightClick);
+        if (clickCount > 0)
+        {
+            planned = AutoZoomPlanner.Plan(_map, _pointerEvents);
+            message = "已按点击自动生成运镜包络 · 选中包络后点击预览可调焦点";
+        }
+        else if (_pointerEvents.Count(item => item.Kind == PointerEventKind.Move)
+            >= AutoZoomPlanner.FollowMinimumMoves)
+        {
+            planned = AutoZoomPlanner.PlanFollow(_map, _pointerEvents);
+            message = "已按光标活动自动生成跟随包络 · 选中包络后点击预览可调焦点";
+        }
+        else
+        {
+            return;
+        }
+
         if (planned.Count == 0)
         {
             return;
         }
 
         CommitEdit(_project.Timeline.SourceSequence, planned, recordHistory: false);
-        SetStatus("已按点击自动生成运镜包络 · 选中包络后点击预览可调焦点");
+        // 自动包络属于初始状态：同步撤销基线，避免第一次 Ctrl+Z 把它整体抹掉。
+        _history.Reset(new EditorState(
+            _project.Timeline.SourceSequence,
+            _project.Timeline.ZoomClips));
+        SetStatus(message);
     }
 
-    private void AutoFollowClick(object sender, RoutedEventArgs e)
+    private async void AutoFollowClick(object sender, RoutedEventArgs e)
     {
-        if (_map is null || _project is null)
+        if (_map is null || _project is null || _exporting)
         {
             return;
         }
@@ -1892,18 +1917,50 @@ public sealed partial class EditorWindow : Window
             return;
         }
 
-        IReadOnlyList<ZoomClip> planned = AutoZoomPlanner.Plan(_map, _pointerEvents);
+        var dialog = new ContentDialog
+        {
+            Title = "生成自动跟随",
+            Content = "跟随光标：镜头按移动轨迹平滑追焦，光标停住后回落。"
+                + "按点击：只在点击处推近（macOS 版行为）。",
+            PrimaryButtonText = "跟随光标",
+            SecondaryButtonText = "按点击",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Root.XamlRoot,
+        };
+        ContentDialogResult choice;
+        try
+        {
+            choice = await dialog.ShowAsync();
+        }
+        catch
+        {
+            return;
+        }
+
+        if (choice == ContentDialogResult.None)
+        {
+            return;
+        }
+
+        IReadOnlyList<ZoomClip> planned = choice == ContentDialogResult.Primary
+            ? AutoZoomPlanner.PlanFollow(_map, _pointerEvents)
+            : AutoZoomPlanner.Plan(_map, _pointerEvents);
+        string successMessage = choice == ContentDialogResult.Primary
+            ? "已按光标活动生成跟随包络 · 可继续手动微调"
+            : "已按点击生成自动跟随包络 · 可继续手动微调";
+
         if (planned.Count == 0)
         {
             if (_zoomClips.Count == 0)
             {
-                SetStatus("没有可用的点击来生成自动跟随（点击可能都在被删除的素材内）");
+                SetStatus("没有可用的指针活动来生成自动跟随");
                 return;
             }
 
             if (ApplyZoomEdit(
                     () => planned,
-                    "已清空缩放片段：可跟随的点击都在被删除的素材内"))
+                    "已清空缩放片段：没有可用的指针活动"))
             {
                 _selectedZoomId = null;
                 Timeline.SetZoomSelection(null);
@@ -1913,9 +1970,7 @@ public sealed partial class EditorWindow : Window
             return;
         }
 
-        if (ApplyZoomEdit(
-                () => planned,
-                "已按点击生成自动跟随包络 · 可继续手动微调"))
+        if (ApplyZoomEdit(() => planned, successMessage))
         {
             _selectedZoomId = null;
             Timeline.SetZoomSelection(null);
@@ -3006,9 +3061,6 @@ public sealed partial class EditorWindow : Window
         }
 
         bool audioOnly = choice.AudioOnly;
-        string outputPath = audioOnly
-            ? CreateAudioExportPath()
-            : CreateExportPath();
         _exporting = true;
         _exportCts = new CancellationTokenSource();
         CancellationToken token = _exportCts.Token;
@@ -3016,18 +3068,9 @@ public sealed partial class EditorWindow : Window
         ExportButton.IsEnabled = false;
         ExportOverlay.Visibility = Visibility.Visible;
         ExportTitle.Text = "正在导出";
-        ExportDetail.Text = audioOnly
-            ? $"{Path.GetFileName(outputPath)} · 仅音频 M4A · AAC 192kbps"
-            : $"{Path.GetFileName(outputPath)}"
-                + $" · {choice.Settings.Resolution.ToRawValue()}"
-                + $" · {(int)choice.Settings.FrameRate} FPS"
-                + $" · {QualityLabel(choice.Settings.Quality)}"
-                + " · 质量优先 VBR"
-                + (choice.Range is not null ? " · 选定片段" : "");
         ExportProgressBar.Value = 0;
         ExportPercent.Text = "0%";
         CancelExportButton.IsEnabled = true;
-        SetStatus(audioOnly ? "正在导出音频…" : "正在导出视频…");
 
         EditorProject project = _project;
         string sessionDirectory = _sessionDirectory;
@@ -3035,6 +3078,21 @@ public sealed partial class EditorWindow : Window
 
         try
         {
+            // 目录不可写、路径超长等异常必须落在 try 内，
+            // 否则会从 async void 事件处理器逃逸并终止进程。
+            string outputPath = audioOnly
+                ? CreateAudioExportPath()
+                : CreateExportPath();
+            ExportDetail.Text = audioOnly
+                ? $"{Path.GetFileName(outputPath)} · 仅音频 M4A · AAC 192kbps"
+                : $"{Path.GetFileName(outputPath)}"
+                    + $" · {choice.Settings.Resolution.ToRawValue()}"
+                    + $" · {(int)choice.Settings.FrameRate} FPS"
+                    + $" · {QualityLabel(choice.Settings.Quality)}"
+                    + " · 质量优先 VBR"
+                    + (choice.Range is not null ? " · 选定片段" : "");
+            SetStatus(audioOnly ? "正在导出音频…" : "正在导出视频…");
+
             if (audioOnly)
             {
                 var audioProgress =

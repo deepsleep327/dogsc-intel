@@ -176,6 +176,16 @@ public class AutoZoomPlannerTests
     }
 
     [Fact]
+    public void 比入场过渡还短的片尾残段整条丢弃()
+    {
+        // 复现真实案例：录制 7.57s，唯一一次点击在 7.37s（点停止键），
+        // 包络被裁到 0.29s，裁剪后只剩 1× 关键帧，播放完全不可见。
+        var events = new List<PointerEventRecord> { Click(7.37, 0.81, 0.44) };
+
+        Assert.Empty(AutoZoomPlanner.PlanSourceClips(events, sourceDuration: 7.57));
+    }
+
+    [Fact]
     public void 没有点击时返回空集合()
     {
         var events = new List<PointerEventRecord> { Move(1, 0.5, 0.5) };
@@ -211,6 +221,83 @@ public class AutoZoomPlannerTests
 
         Assert.Equal(AutoZoomPlanner.DefaultZoomScale, clips[0].Scale);
         Assert.Equal(ZoomEasing.Spring, clips[0].Easing);
+    }
+
+    [Fact]
+    public void 纯移动录制生成线性跟随包络()
+    {
+        var events = new List<PointerEventRecord>();
+        for (int index = 0; index < 12; index++)
+        {
+            events.Add(Move(1 + index * 0.25, 0.3 + index * 0.03, 0.4));
+        }
+
+        IReadOnlyList<ZoomClip> clips = AutoZoomPlanner.PlanFollowSourceClips(
+            events,
+            sourceDuration: 10);
+
+        ZoomClip clip = Assert.Single(clips);
+        Assert.Equal(ZoomEasing.Linear, clip.Easing);
+        Assert.Equal(AutoZoomPlanner.DefaultZoomScale, clip.Scale, 6);
+        Assert.NotNull(clip.Keyframes);
+        Assert.Equal(1, clip.Keyframes[0].Scale);
+        Assert.Equal(1, clip.Keyframes[^1].Scale);
+        Assert.All(clip.Keyframes, keyframe =>
+        {
+            Assert.True(keyframe.Time <= clip.Duration + 1e-6);
+            Assert.InRange(keyframe.FocusX, AutoZoomPlanner.DefaultSafeInset - 1e-6, 1);
+            Assert.InRange(keyframe.FocusY, AutoZoomPlanner.DefaultSafeInset - 1e-6, 1);
+        });
+        _ = ZoomTrack.Create([clip], clip.EndTime);
+    }
+
+    [Fact]
+    public void 光标断流超过阈值时拆分为多段()
+    {
+        var events = new List<PointerEventRecord>
+        {
+            Move(1, 0.3, 0.3),
+            Move(1.4, 0.35, 0.3),
+            Move(1.8, 0.4, 0.3),
+            Move(5, 0.6, 0.6),
+            Move(5.4, 0.65, 0.6),
+            Move(5.8, 0.7, 0.6),
+        };
+
+        IReadOnlyList<ZoomClip> clips = AutoZoomPlanner.PlanFollowSourceClips(
+            events,
+            sourceDuration: 10);
+
+        Assert.Equal(2, clips.Count);
+        Assert.True(clips[0].EndTime < clips[1].StartTime);
+    }
+
+    [Fact]
+    public void 单次短暂移动不成段()
+    {
+        var events = new List<PointerEventRecord> { Move(3, 0.5, 0.5) };
+
+        Assert.Empty(AutoZoomPlanner.PlanFollowSourceClips(events, sourceDuration: 10));
+    }
+
+    [Fact]
+    public void 跟随规划经剪裁时间线搬到输出时钟()
+    {
+        SourceSequence sequence = TimelineMapTests.Sequence((0, 2), (8, 2));
+        TimelineMap map = TimelineMap.Create(sequence, 10);
+        var events = new List<PointerEventRecord>();
+        for (int index = 0; index < 12; index++)
+        {
+            events.Add(Move(1 + index * 0.15, 0.3, 0.4));
+        }
+
+        IReadOnlyList<ZoomClip> clips = AutoZoomPlanner.PlanFollow(map, events);
+
+        // 包络与保留片段 0..2 相交，被裁到保留片段末端（与点击模式一致）。
+        ZoomClip clip = Assert.Single(clips);
+        Assert.Equal(2, clip.EndTime, precision: 6);
+        Assert.NotNull(clip.Keyframes);
+        _ = ZoomTrack.Create([clip], clip.EndTime);
     }
 
     private static PointerEventRecord Click(
