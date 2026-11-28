@@ -2,10 +2,23 @@
 # 用法：powershell -ExecutionPolicy Bypass -File windows\installer\build-msi.ps1
 param(
     [string]$PublishDir = (Join-Path $PSScriptRoot '..\artifacts\publish\win-x64'),
-    [string]$MsiPath = (Join-Path $PSScriptRoot '..\artifacts\DogSC-1.0.0-win-x64.msi')
+    [string]$MsiPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 版本号只从应用工程读取，避免 csproj/脚本/文件名三处漂移。
+$projectPath = Join-Path $PSScriptRoot '..\src\DogSC.App\DogSC.App.csproj'
+[xml]$project = Get-Content $projectPath -Raw
+$version = @($project.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ }) | Select-Object -First 1
+if (-not $version) { throw "无法从 $projectPath 读取 Version。" }
+if ($version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "MSI 只支持三段数字版本，当前为 $version。"
+}
+
+if ([string]::IsNullOrWhiteSpace($MsiPath)) {
+    $MsiPath = Join-Path $PSScriptRoot "..\artifacts\DogSC-$version-win-x64.msi"
+}
 
 $publish = (Resolve-Path $PublishDir).Path
 $wix = (Resolve-Path (Join-Path $PSScriptRoot '..\.tools\wix.exe')).Path
@@ -13,6 +26,17 @@ $MsiPath = [System.IO.Path]::GetFullPath($MsiPath)
 $artifactsDir = Split-Path $MsiPath -Parent
 New-Item -ItemType Directory -Path $artifactsDir -Force | Out-Null
 if (Test-Path $MsiPath) { Remove-Item $MsiPath -Force }
+
+# 发布目录必须来自自包含发布，且带上 WinUI 资源，否则打出的包必然启动失败。
+foreach ($required in @('DogSC.App.exe', 'DogSC.App.pri', 'coreclr.dll', 'hostfxr.dll')) {
+    if (-not (Test-Path (Join-Path $publish $required))) {
+        throw "发布目录缺少 $required，请先运行 windows\installer\publish.ps1。"
+    }
+}
+
+if (-not (Get-ChildItem $publish -Filter *.xbf -File)) {
+    throw "发布目录缺少 WinUI 编译产物（*.xbf），请先运行 windows\installer\publish.ps1。"
+}
 
 $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ('dogsc-msi-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
@@ -32,7 +56,7 @@ function Get-DirectoryContentXml {
 
     $builder = New-Object System.Text.StringBuilder
 
-    foreach ($file in ($Directory.GetFiles() | Sort-Object Name)) {
+    foreach ($file in ($Directory.GetFiles() | Where-Object { $_.Extension -ne '.pdb' } | Sort-Object Name)) {
         $script:fileIndex++
         $componentId = 'cmp{0:D4}' -f $script:fileIndex
         $fileId = 'fil{0:D4}' -f $script:fileIndex
@@ -63,12 +87,14 @@ $wxs = @"
   <Package
     Name="DogSC"
     Manufacturer="DogSC"
-    Version="1.0.0"
+    Version="$version"
     UpgradeCode="7F2C1B34-9D4A-4C1E-B8F7-2A6E5D91C3B0"
     Scope="perUser"
     Compressed="yes">
 
-    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 DogSC。" />
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="已安装更新版本的 DogSC。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
 
     <StandardDirectory Id="LocalAppDataFolder">
