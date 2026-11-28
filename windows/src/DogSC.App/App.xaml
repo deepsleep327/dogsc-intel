@@ -36,6 +36,9 @@
             <FontFamily x:Key="AppTextFont">ms-appx:///Fonts/AlibabaPuHuiTi-3-55-Regular.otf#Alibaba PuHuiTi 3.0</FontFamily>
             <FontFamily x:Key="AppHeadingFont">ms-appx:///Fonts/AlibabaPuHuiTi-3-75-SemiBold.otf#Alibaba PuHuiTi 3.0</FontFamily>
 
+            <CornerRadius x:Key="RadiusSmall">6</CornerRadius>
+            <CornerRadius x:Key="RadiusMedium">10</CornerRadius>
+            <CornerRadius x:Key="RadiusLarge">14</CornerRadius>
 
             <!-- Grid 不是 Control、没有 FontFamily：用隐式 TextBlock 样式全局套字体 -->
             <Style
