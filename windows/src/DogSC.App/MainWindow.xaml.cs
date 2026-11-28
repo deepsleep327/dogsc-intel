@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Windowing;
 using Windows.Graphics;
 
 namespace DogSC.App;
@@ -41,7 +42,12 @@ public sealed partial class MainWindow : Window
     private EditorWindow? _editorWindow;
     private string? _editorSessionDirectory;
     private bool _busy;
+    private bool _closeAfterStop;
     private bool _dragging;
+    private uint _islandDpi;
+    private XamlRoot? _hookedXamlRoot;
+    private (int Width, int Height, double Corner) _islandMetrics =
+        (IdleWidth, IdleHeight, 28);
     private PointInt32 _dragCursor;
     private PointInt32 _dragWindow;
 
@@ -49,6 +55,8 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         IslandWindow.Configure(this);
+        _islandDpi = IslandWindow.GetDpi(this);
+        IslandRoot.Loaded += OnIslandRootLoaded;
 
         _controller.MarkerAdded += OnMarkerAdded;
         _timer.Interval = TimeSpan.FromMilliseconds(250);
@@ -65,15 +73,22 @@ public sealed partial class MainWindow : Window
             {
                 _positionSaveTimer.Stop();
                 _positionSaveTimer.Start();
+
+                // 跨不同缩放比例的显示器时，按新 DPI 重新计算浮岛尺寸。
+                uint dpi = IslandWindow.GetDpi(this);
+                if (dpi != _islandDpi)
+                {
+                    _islandDpi = dpi;
+                    ReapplyIslandSize();
+                }
             }
         };
-        AppWindow.Closing += (_, _) => IslandWindow.SaveCenter(this);
+        AppWindow.Closing += OnAppWindowClosing;
 
         SetMode(CaptureSource.Display);
         UpdateAudioIcons();
         PointInt32? savedCenter = IslandWindow.LoadSavedCenter();
-        IslandWindow.SetIslandSize(
-            this,
+        ApplyIslandSize(
             IdleWidth,
             IdleHeight,
             28,
@@ -82,8 +97,18 @@ public sealed partial class MainWindow : Window
 
         Closed += async (_, _) =>
         {
+            _timer.Stop();
+            _positionSaveTimer.Stop();
+            StopDotAnimation();
+            if (_hookedXamlRoot is not null)
+            {
+                _hookedXamlRoot.Changed -= OnXamlRootChanged;
+                _hookedXamlRoot = null;
+            }
+
             IslandWindow.SaveCenter(this);
-            // 收尾可能耗时数秒（写清单、关闭编码器），不能在 UI 线程同步等待。
+            _controller.MarkerAdded -= OnMarkerAdded;
+            // 收尾通常已在 Closing 中完成；这里兜底并等待同一收尾任务。
             try { await _controller.StopAsync(); } catch { }
         };
     }
@@ -183,7 +208,7 @@ public sealed partial class MainWindow : Window
         SaveLocationText.Text = $"保存到 {ResolveRecordingsRoot()}";
         UpdateAudioIcons();
         UpdateAreaText();
-        IslandWindow.SetIslandSize(this, SettingsWidth, SettingsHeight, 28);
+        ApplyIslandSize(SettingsWidth, SettingsHeight, 28);
     }
 
     private async void SelectAreaClick(object sender, RoutedEventArgs e)
@@ -302,6 +327,10 @@ public sealed partial class MainWindow : Window
             UpdateMarkerBadge();
             ShowRecordingState();
         }
+        catch (OperationCanceledException)
+        {
+            // 关闭窗口时主动中止启动，不再向已关闭的窗口弹错误。
+        }
         catch (Exception exception)
         {
             await ShowErrorAsync("启动失败", exception.Message);
@@ -419,10 +448,54 @@ public sealed partial class MainWindow : Window
         SettingsIsland.Visibility = Visibility.Collapsed;
         CompletionIsland.Visibility = Visibility.Collapsed;
         RecordingIsland.Visibility = Visibility.Visible;
-        IslandWindow.SetIslandSize(this, RecordingWidth, RecordingHeight, 24);
+        ApplyIslandSize(RecordingWidth, RecordingHeight, 24);
         _timer.Start();
         UpdateElapsed();
         StartDotAnimation();
+    }
+
+    private void ApplyIslandSize(
+        int width,
+        int height,
+        double corner,
+        bool centerOnWorkArea = false,
+        PointInt32? savedCenter = null)
+    {
+        _islandMetrics = (width, height, corner);
+        IslandWindow.SetIslandSize(
+            this,
+            width,
+            height,
+            corner,
+            centerOnWorkArea,
+            savedCenter);
+    }
+
+    private void OnIslandRootLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_hookedXamlRoot is not null || IslandRoot.XamlRoot is not { } root)
+        {
+            return;
+        }
+
+        _hookedXamlRoot = root;
+        root.Changed += OnXamlRootChanged;
+    }
+
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        uint dpi = IslandWindow.GetDpi(this);
+        if (dpi != _islandDpi)
+        {
+            _islandDpi = dpi;
+            ReapplyIslandSize();
+        }
+    }
+
+    private void ReapplyIslandSize()
+    {
+        (int width, int height, double corner) = _islandMetrics;
+        ApplyIslandSize(width, height, corner);
     }
 
     private void ShowCompletionState(RecordingResult result)
@@ -434,7 +507,7 @@ public sealed partial class MainWindow : Window
         SavedText.Text = $"已保存 {FormatElapsed(result.Manifest.Duration)} · {result.VideoFrameCount} 帧";
         OpenFolderButton.IsEnabled = true;
         EditRecordingButton.IsEnabled = true;
-        IslandWindow.SetIslandSize(this, CompletionWidth, CompletionHeight, 28);
+        ApplyIslandSize(CompletionWidth, CompletionHeight, 28);
     }
 
     private void ShowIdleState()
@@ -445,7 +518,7 @@ public sealed partial class MainWindow : Window
         IdleIsland.Visibility = Visibility.Visible;
         _timer.Stop();
         StopDotAnimation();
-        IslandWindow.SetIslandSize(this, IdleWidth, IdleHeight, 28);
+        ApplyIslandSize(IdleWidth, IdleHeight, 28);
     }
 
     private async void StopClick(object sender, RoutedEventArgs e)
@@ -471,6 +544,12 @@ public sealed partial class MainWindow : Window
 
             _lastResult = result;
             ShowCompletionState(result);
+            if (result.Warnings.Count > 0)
+            {
+                await ShowErrorAsync(
+                    "录制已完成，但部分轨道异常",
+                    string.Join(Environment.NewLine, result.Warnings));
+            }
         }
         catch (Exception exception)
         {
@@ -491,6 +570,19 @@ public sealed partial class MainWindow : Window
         {
             AddMarkerToList(marker);
         }
+    }
+
+    private void AddMarkerAcceleratorInvoked(
+        KeyboardAccelerator sender,
+        KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (!_controller.IsRecording)
+        {
+            return;
+        }
+
+        _controller.AddMarker();
     }
 
     private void OnMarkerAdded(RecordingMarker marker)
@@ -563,6 +655,35 @@ public sealed partial class MainWindow : Window
         _editorWindow = editor;
         _editorSessionDirectory = _lastResult.PackageDirectory;
         editor.Activate();
+    }
+
+    private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        IslandWindow.SaveCenter(this);
+        if (_closeAfterStop)
+        {
+            return;
+        }
+
+        // 录制或启动尚未收尾时先取消关闭，等待 StopAsync 完成后再真正关闭，
+        // 避免进程提前退出导致编码器与 session.json 被截断。
+        if (!_controller.IsBusy)
+        {
+            return;
+        }
+
+        args.Cancel = true;
+        _closeAfterStop = true;
+        try
+        {
+            await _controller.StopAsync();
+        }
+        catch
+        {
+            // 收尾失败的细节由停止录制流程提示，不阻止窗口关闭。
+        }
+
+        Close();
     }
 
     private async void ExitClick(object sender, RoutedEventArgs e)

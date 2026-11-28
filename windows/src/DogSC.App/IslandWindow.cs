@@ -52,6 +52,19 @@ internal static class IslandWindow
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool InvalidateRect(IntPtr hwnd, in Rect32 rect, bool erase);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect32
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct CursorPoint
     {
@@ -83,6 +96,9 @@ internal static class IslandWindow
         }
     }
 
+    public static uint GetDpi(Window window) =>
+        GetDpiForWindow(WindowNative.GetWindowHandle(window));
+
     public static void SetIslandSize(
         Window window,
         int widthDip,
@@ -113,7 +129,9 @@ internal static class IslandWindow
         window.AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
 
         int radius = Math.Max((int)Math.Round(cornerRadiusDip * scale), 1);
-        IntPtr region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+        // 区域必须与窗口像素边界精确一致：多留 1px 会让圆角曲线按更大的
+        // 矩形计算，角部与内容边缘错位，出现一圈细缝和阶梯。
+        IntPtr region = CreateRoundRectRgn(0, 0, width, height, radius * 2, radius * 2);
         if (region != IntPtr.Zero)
         {
             // 只有设置成功后区域才由系统接管；失败路径必须手动释放 GDI 对象。
@@ -121,6 +139,20 @@ internal static class IslandWindow
             {
                 DeleteObject(region);
             }
+        }
+
+        // 收缩窗口后暴露出来的屏幕区域，Win10 的 DWM 不一定重算，
+        // 会残留上一形态的旧帧像素（屏上出现多余的深色小方块）。
+        // 把新旧窗口范围的并集标记失效，强制桌面重新合成一遍。
+        if (x != position.X || y != position.Y || width != size.Width || height != size.Height)
+        {
+            _ = InvalidateRect(IntPtr.Zero, new Rect32
+            {
+                Left = Math.Min(position.X, x),
+                Top = Math.Min(position.Y, y),
+                Right = Math.Max(position.X + size.Width, x + width),
+                Bottom = Math.Max(position.Y + size.Height, y + height),
+            }, false);
         }
     }
 

@@ -13,6 +13,13 @@
         PointerReleased="GripReleased"
         RequestedTheme="Dark">
 
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator
+                Key="M"
+                Modifiers="Control,Menu"
+                Invoked="AddMarkerAcceleratorInvoked" />
+        </Grid.KeyboardAccelerators>
+
         <Grid.Resources>
             <Style x:Key="IslandActionButton" TargetType="Button">
                 <Setter Property="Background" Value="Transparent" />

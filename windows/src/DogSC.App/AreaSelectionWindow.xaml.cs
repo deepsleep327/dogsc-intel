@@ -102,6 +102,14 @@ public sealed partial class AreaSelectionWindow : Window
 
     private void CancelClick(object sender, RoutedEventArgs e) => Finish(null);
 
+    private void OnEscapeInvoked(
+        KeyboardAccelerator sender,
+        KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        Finish(null);
+    }
+
     private void UpdateSelection(Point current)
     {
         if (_origin is null)

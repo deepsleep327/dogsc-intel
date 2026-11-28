@@ -5,6 +5,10 @@
     Title="选择录制区域">
 
     <Grid x:Name="Root" Background="#66000000">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="Escape" Invoked="OnEscapeInvoked" />
+        </Grid.KeyboardAccelerators>
+
         <Canvas
             x:Name="CanvasRoot"
             Background="Transparent"
@@ -20,19 +24,22 @@
                 Visibility="Collapsed" />
         </Canvas>
 
-        <StackPanel
+        <Border
             Margin="0,28,0,0"
+            Padding="14,8"
             HorizontalAlignment="Center"
             VerticalAlignment="Top"
-            Orientation="Horizontal"
-            Spacing="12">
-            <Border
-                Padding="14,8"
-                Background="#CC111111"
-                CornerRadius="10">
-                <TextBlock Foreground="White" Text="拖动选择录制区域" />
-            </Border>
-            <Button Click="CancelClick" Content="取消" />
-        </StackPanel>
+            Background="#CC111111"
+            CornerRadius="10"
+            IsHitTestVisible="False">
+            <TextBlock Foreground="White" Text="拖动选择录制区域 · Esc 取消" />
+        </Border>
+
+        <Button
+            Margin="0,28,28,0"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Top"
+            Click="CancelClick"
+            Content="取消" />
     </Grid>
 </Window>
