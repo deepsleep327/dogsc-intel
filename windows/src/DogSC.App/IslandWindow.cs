@@ -11,6 +11,10 @@ namespace DogSC.App;
 internal static class IslandWindow
 {
     private const uint WdaExcludeFromCapture = 0x00000011;
+    private const uint WdaNone = 0;
+
+    /// <summary>上一次设置的防捕获状态，避免轮询时重复调用。</summary>
+    private static bool _captureExcluded;
 
     internal sealed record SavedPosition(int X, int Y);
 
@@ -28,6 +32,45 @@ internal static class IslandWindow
     }
 
     private static string PositionFile => Path.Combine(StateDirectory, "island-position.json");
+
+    private static string SettingsFile => Path.Combine(StateDirectory, "island-settings.json");
+
+    /// <summary>读取「录制时隐藏浮岛」偏好；文件缺失/损坏时默认隐藏（保护录制画面）。</summary>
+    public static bool LoadHidePreference()
+    {
+        try
+        {
+            if (!File.Exists(SettingsFile))
+            {
+                return true;
+            }
+
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(SettingsFile));
+            return !document.RootElement.TryGetProperty("hideFromCapture", out JsonElement value)
+                || value.ValueKind != JsonValueKind.False;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    public static void SaveHidePreference(bool hide)
+    {
+        try
+        {
+            Directory.CreateDirectory(StateDirectory);
+            File.WriteAllText(
+                SettingsFile,
+                JsonSerializer.Serialize(new HidePreference(hide)));
+        }
+        catch
+        {
+            // 偏好写盘失败不影响当前会话。
+        }
+    }
+
+    internal sealed record HidePreference(bool HideFromCapture);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -55,6 +98,11 @@ internal static class IslandWindow
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool InvalidateRect(IntPtr hwnd, in Rect32 rect, bool erase);
+
+    private const int SmRemoteSession = 0x1000;
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect32
@@ -90,9 +138,39 @@ internal static class IslandWindow
             presenter.IsMinimizable = false;
         }
 
-        if (Environment.GetEnvironmentVariable("DOGSC_ISLAND_CAPTURABLE") != "1")
+        UpdateCaptureExclusion(window, LoadHidePreference());
+    }
+
+    /// <summary>
+    /// 防捕获按三层条件决定：用户偏好「录制时隐藏浮岛」为总开关（设置面板可关）；
+    /// RDP 远程会话强制显示——RDP 本身就是屏幕捕获，继续排除会让远程用户
+    /// 看不到自己的浮岛（看起来像应用打不开）；第三方串流工具（ToDesk/
+    /// Sunshine 等）会话名仍是 Console，检测不到，只能靠偏好开关。
+    /// DOGSC_ISLAND_CAPTURABLE=1 可无条件强制显示。
+    /// </summary>
+    public static void UpdateCaptureExclusion(Window window, bool hidePreference)
+    {
+        IntPtr hwnd = WindowNative.GetWindowHandle(window);
+        bool escapeHatch =
+            Environment.GetEnvironmentVariable("DOGSC_ISLAND_CAPTURABLE") == "1";
+        bool remoteSession =
+            GetSystemMetrics(SmRemoteSession) != 0;
+        bool exclude = hidePreference && !remoteSession && !escapeHatch;
+        if (exclude == _captureExcluded)
         {
-            try { SetWindowDisplayAffinity(hwnd, WdaExcludeFromCapture); } catch { }
+            return;
+        }
+
+        try
+        {
+            _ = SetWindowDisplayAffinity(
+                hwnd,
+                exclude ? WdaExcludeFromCapture : WdaNone);
+            _captureExcluded = exclude;
+        }
+        catch
+        {
+            // 设置失败时保持默认（系统默认不排除）。
         }
     }
 

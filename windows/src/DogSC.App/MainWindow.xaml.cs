@@ -46,6 +46,7 @@ public sealed partial class MainWindow : Window
     private bool _busy;
     private bool _closeAfterStop;
     private bool _dragging;
+    private bool _hideIslandFromCapture = IslandWindow.LoadHidePreference();
     private uint _islandDpi;
     private XamlRoot? _hookedXamlRoot;
     private (int Width, int Height, double Corner) _islandMetrics =
@@ -58,6 +59,16 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         IslandWindow.Configure(this);
         ApplyBackdropIfSupported();
+
+        // 会话类型（本地/RDP）可能在运行中切换：轮询刷新防捕获状态，
+        // 远程会话下浮岛对用户可见，回到本地自动恢复防拍入。
+        var captureExclusionTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(3),
+        };
+        captureExclusionTimer.Tick += (_, _) => IslandWindow.UpdateCaptureExclusion(this, _hideIslandFromCapture);
+        captureExclusionTimer.Start();
+
         _islandDpi = IslandWindow.GetDpi(this);
         IslandRoot.Loaded += OnIslandRootLoaded;
 
@@ -214,6 +225,13 @@ public sealed partial class MainWindow : Window
 
     private void RefreshTargetsClick(object sender, RoutedEventArgs e) => RefreshTargets();
 
+    private void HideFromCaptureToggled(object sender, RoutedEventArgs e)
+    {
+        _hideIslandFromCapture = HideFromCaptureToggle.IsOn;
+        IslandWindow.SaveHidePreference(_hideIslandFromCapture);
+        IslandWindow.UpdateCaptureExclusion(this, _hideIslandFromCapture);
+    }
+
     private void SettingsClick(object sender, RoutedEventArgs e) => ShowSettingsState();
 
     private void CloseSettingsClick(object sender, RoutedEventArgs e) => ShowIdleState();
@@ -231,6 +249,7 @@ public sealed partial class MainWindow : Window
         SettingsIsland.Visibility = Visibility.Visible;
         RefreshTargets();
         SaveLocationText.Text = $"保存到 {ResolveRecordingsRoot()}";
+        HideFromCaptureToggle.IsOn = _hideIslandFromCapture;
         UpdateAudioIcons();
         UpdateAreaText();
         ApplyIslandSize(SettingsWidth, SettingsHeight, 28);

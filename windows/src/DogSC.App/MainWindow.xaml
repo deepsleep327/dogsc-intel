@@ -402,6 +402,12 @@
                 Header="麦克风"
                 Toggled="AudioToggleChanged" />
 
+            <ToggleSwitch
+                x:Name="HideFromCaptureToggle"
+                Header="录制时隐藏浮岛"
+                ToolTipService.ToolTip="开启后浮岛不进入录制画面；远程工具（ToDesk/Sunshine 等）连着时请关闭，否则看不到浮岛"
+                Toggled="HideFromCaptureToggled" />
+
             <StackPanel
                 VerticalAlignment="Center"
                 Orientation="Horizontal"
