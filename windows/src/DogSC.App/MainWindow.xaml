@@ -146,6 +146,18 @@
                         Glyph="&#xE767;"
                         Opacity="0.95" />
                 </Button>
+                <Button
+                    x:Name="NotesButton"
+                    AutomationProperties.Name="备忘录提词器"
+                    Click="ToggleNotesClick"
+                    Style="{StaticResource IslandActionButton}"
+                    ToolTipService.ToolTip="备忘录提词器（不会被录进画面）">
+                    <FontIcon
+                        x:Name="NotesIcon"
+                        FontSize="16"
+                        Glyph="&#xE70B;"
+                        Opacity="0.85" />
+                </Button>
             </StackPanel>
 
             <Button
@@ -247,6 +259,15 @@
                             Text="0" />
                     </Border>
                 </Grid>
+            </Button>
+
+            <Button
+                x:Name="RecordingNotesButton"
+                AutomationProperties.Name="备忘录提词器"
+                Click="ToggleNotesClick"
+                Style="{StaticResource IslandSmallButton}"
+                ToolTipService.ToolTip="显示/隐藏备忘录提词器（不会被录进画面）">
+                <FontIcon FontSize="14" Glyph="&#xE70B;" />
             </Button>
 
             <Button

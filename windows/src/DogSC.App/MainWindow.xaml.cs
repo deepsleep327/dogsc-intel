@@ -19,7 +19,7 @@ namespace DogSC.App;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
-    private const int IdleWidth = 374;
+    private const int IdleWidth = 418;
     private const int IdleHeight = 56;
     private const int RecordingWidth = 248;
     private const int RecordingHeight = 48;
@@ -269,6 +269,18 @@ public sealed partial class MainWindow : Window
 
     private void OpenNotesClick(object sender, RoutedEventArgs e) => OpenNotes();
 
+    /// <summary>浮岛上的提词器开关：开着的备忘录点一下收起，收起时点一下弹出。</summary>
+    private void ToggleNotesClick(object sender, RoutedEventArgs e)
+    {
+        if (_notesWindow is not null)
+        {
+            _notesWindow.Close();
+            return;
+        }
+
+        OpenNotes();
+    }
+
     private void CodecChecked(object sender, RoutedEventArgs e)
     {
         _codec = CodecHevc.IsChecked == true ? "hevc" : "h264";
@@ -336,6 +348,13 @@ public sealed partial class MainWindow : Window
 
     private void HideFromCaptureToggled(object sender, RoutedEventArgs e)
     {
+        // ShowSettingsState 里程序化赋值 IsOn 也会触发 Toggled：
+        // 只有值真的变了（用户手动切换）才落盘，避免状态被回写翻转。
+        if (HideFromCaptureToggle.IsOn == _hideIslandFromCapture)
+        {
+            return;
+        }
+
         _hideIslandFromCapture = HideFromCaptureToggle.IsOn;
         IslandWindow.SaveSettings(new IslandWindow.IslandSettings(_hideIslandFromCapture, _codec));
         IslandWindow.UpdateCaptureExclusion(this, _hideIslandFromCapture);
