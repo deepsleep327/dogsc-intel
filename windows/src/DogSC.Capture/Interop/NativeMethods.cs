@@ -137,6 +137,12 @@ internal static class NativeMethods
 
     public const uint GA_ROOT = 2;
 
+    /// <summary>GetSystemMetrics：当前会话是否为远程（RDP）会话。</summary>
+    public const int SM_REMOTESESSION = 0x1000;
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int index);
+
     [DllImport("user32.dll")]
     public static extern IntPtr WindowFromPoint(Point point);
 

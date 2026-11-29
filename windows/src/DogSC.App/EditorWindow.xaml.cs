@@ -2304,69 +2304,316 @@ public sealed partial class EditorWindow : Window
             0,
             100,
             1);
-        ratioBox.SelectionChanged += (_, _) =>
-            customRatioBox.IsEnabled =
-                ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)]
-                    == CanvasAspectRatio.Custom;
+        var mockupToggle = new ToggleSwitch
+        {
+            Header = "窗口拟物外框",
+            OnContent = "开",
+            OffContent = "关",
+            IsOn = current.Mockup == CanvasMockupKind.Window,
+        };
+        var blurSlider = CreateSlider(
+            "壁纸模糊（%）",
+            current.BackgroundBlur * 100,
+            0,
+            100,
+            1);
 
-        var panel = new StackPanel { Spacing = 10, MinWidth = 280 };
-        panel.Children.Add(new TextBlock
+        // 背景 tab：预览卡 + 素材类型（壁纸/纯色）+ 壁纸候选 + 模糊
+        var canvasPreview = new Image
         {
-            Text = "比例",
-            FontSize = 12,
-            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(
-                Windows.UI.Color.FromArgb(0xFF, 0x6B, 0x71, 0x78)),
-        });
-        panel.Children.Add(ratioBox);
-        panel.Children.Add(customRatioBox);
-        panel.Children.Add(paddingSlider);
-        panel.Children.Add(backgroundBox);
-        panel.Children.Add(cornerSlider);
-        panel.Children.Add(borderSlider);
-        panel.Children.Add(borderColorBox);
-        panel.Children.Add(shadowSlider);
+            Height = 150,
+            Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill,
+            IsHitTestVisible = false,
+        };
+        var canvasPreviewBorder = new Border
+        {
+            Child = canvasPreview,
+            CornerRadius = new CornerRadius(8),
+            BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                Windows.UI.Color.FromArgb(0xFF, 0xE4, 0xE7, 0xEB)),
+            BorderThickness = new Thickness(1),
+            Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry
+            {
+                Rect = new Windows.Foundation.Rect(0, 0, 320, 150),
+            },
+        };
+        var wallpaperStack = new StackPanel { Spacing = 8 };
+        var solidStack = new StackPanel { Spacing = 8 };
+        solidStack.Children.Add(backgroundBox);
 
-        _propertiesApply = () =>
+        bool useImage = current.BackgroundKind == CanvasBackgroundKind.Image;
+        string imagePath = current.BackgroundImagePath ?? "";
+        var tabHosts = new Dictionary<string, StackPanel>();
+        StackPanel backgroundTab = new() { Spacing = 10 };
+        StackPanel layoutTab = new() { Spacing = 10 };
+        StackPanel mockupTab = new() { Spacing = 10 };
+        tabHosts["背景"] = backgroundTab;
+        tabHosts["布局"] = layoutTab;
+        tabHosts["样机"] = mockupTab;
+
+        void SetKind(bool image)
         {
-            CanvasAspectRatio ratio = ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)];
-        double? customRatio = null;
-        bool customRatioUnparsed = false;
-        if (ratio == CanvasAspectRatio.Custom)
-        {
-            string customText = customRatioBox.Text.Trim();
-            if (customText.Length > 0
-                && double.TryParse(
-                    customText,
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    out double parsed))
-            {
-                customRatio = parsed;
-            }
-            else
-            {
-                customRatioUnparsed = customText.Length > 0;
-            }
+            useImage = image;
+            wallpaperStack.Visibility = image ? Visibility.Visible : Visibility.Collapsed;
+            solidStack.Visibility = image ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        var appearance = new CanvasAppearance(
-            ratio: ratio,
-            customRatio: customRatio,
-            padding: paddingSlider.Value / 100,
-            background: ParseColor(backgroundBox.Text, current.Background),
-            cornerRadius: cornerSlider.Value / 100,
-            borderWidth: borderSlider.Value / 100,
-            borderColor: ParseColor(borderColorBox.Text, current.BorderColor),
-            shadowStrength: shadowSlider.Value / 100);
+        var kindWallpaperButton = new Button
+        {
+            Content = "壁纸",
+            Style = (Style)Application.Current.Resources["EditorPrimaryButton"],
+        };
+        var kindSolidButton = new Button
+        {
+            Content = "纯色",
+            Style = (Style)Application.Current.Resources["EditorToolButton"],
+        };
+        kindWallpaperButton.Click += (_, _) => SetKind(true);
+        kindSolidButton.Click += (_, _) => SetKind(false);
+        var kindRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+        };
+        kindRow.Children.Add(kindWallpaperButton);
+        kindRow.Children.Add(kindSolidButton);
+
+        var wallpaperCandidates = WallpaperCandidates();
+        var candidateRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        for (int index = 0; index < Math.Min(wallpaperCandidates.Count, 3); index++)
+        {
+            string candidate = wallpaperCandidates[index];
+            string label = index == 0 ? "当前桌面" : $"候选 {index}";
+            var pick = new Button { Content = label, Style = (Style)Application.Current.Resources["EditorToolButton"] };
+            pick.Click += (_, _) =>
+            {
+                imagePath = candidate;
+                SetKind(true);
+                _ = UpdateCanvasPreviewCardAsync(canvasPreview, _previewContentFrame, _previewContentWidth, _previewContentHeight, () => BuildAppearanceFromControls());
+            };
+            candidateRow.Children.Add(pick);
+        }
+
+        if (wallpaperCandidates.Count == 0)
+        {
+            wallpaperStack.Children.Add(new TextBlock
+            {
+                Text = "未找到桌面壁纸文件。",
+                FontSize = 11,
+                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                    Windows.UI.Color.FromArgb(0xFF, 0x9A, 0xA0, 0xA8)),
+            });
+        }
+
+        wallpaperStack.Children.Add(candidateRow);
+        wallpaperStack.Children.Add(blurSlider);
+
+        CanvasAppearance BuildAppearanceFromControls()
+        {
+            CanvasAspectRatio ratio = ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)];
+            double? customRatio = null;
+            bool customRatioUnparsed = false;
+            if (ratio == CanvasAspectRatio.Custom)
+            {
+                string customText = customRatioBox.Text.Trim();
+                if (customText.Length > 0
+                    && double.TryParse(
+                        customText,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out double parsed))
+                {
+                    customRatio = parsed;
+                }
+                else
+                {
+                    customRatioUnparsed = customText.Length > 0;
+                }
+            }
+
+            bool imageUsable = useImage && imagePath.Length > 0;
+            var appearance = new CanvasAppearance(
+                ratio: ratio,
+                customRatio: customRatio,
+                padding: paddingSlider.Value / 100,
+                background: ParseColor(backgroundBox.Text, current.Background),
+                cornerRadius: cornerSlider.Value / 100,
+                borderWidth: borderSlider.Value / 100,
+                borderColor: ParseColor(borderColorBox.Text, current.BorderColor),
+                shadowStrength: shadowSlider.Value / 100,
+                backgroundKind: imageUsable ? CanvasBackgroundKind.Image : CanvasBackgroundKind.SolidColor,
+                backgroundImagePath: imageUsable ? imagePath : null,
+                backgroundBlur: blurSlider.Value / 100,
+                mockup: mockupToggle.IsOn ? CanvasMockupKind.Window : CanvasMockupKind.None);
+            _ = customRatioUnparsed;
+            return appearance;
+        }
+
+        void ApplyCanvasAppearance()
+        {
+            CanvasAppearance appearance = BuildAppearanceFromControls();
             _project = _project.WithCanvas(appearance);
             SaveNow();
             UpdatePreviewZoom();
             SetStatus(
-                $"画面外观已更新 · {ratio.ToRawValue()} · 留白 {paddingSlider.Value:0}%"
-                + (customRatioUnparsed
-                    ? " · 自定义比例无法解析，已按源比例处理"
+                $"画面外观已更新 · {appearance.Ratio.ToRawValue()} · 留白 {appearance.PaddingFraction * 100:0}%"
+                + (appearance.BackgroundKind == CanvasBackgroundKind.Image
+                    ? " · 壁纸背景"
                     : ""));
-        };
+            _ = UpdateCanvasPreviewCardAsync(
+                canvasPreview,
+                _previewContentFrame,
+                _previewContentWidth,
+                _previewContentHeight,
+                () => appearance);
+        }
+
+        // 三 tab 的内容与切换
+        backgroundTab.Children.Add(canvasPreviewBorder);
+        backgroundTab.Children.Add(kindRow);
+        backgroundTab.Children.Add(wallpaperStack);
+        backgroundTab.Children.Add(solidStack);
+        layoutTab.Children.Add(ratioBox);
+        layoutTab.Children.Add(customRatioBox);
+        layoutTab.Children.Add(paddingSlider);
+        mockupTab.Children.Add(mockupToggle);
+        mockupTab.Children.Add(cornerSlider);
+        mockupTab.Children.Add(borderSlider);
+        mockupTab.Children.Add(borderColorBox);
+        mockupTab.Children.Add(shadowSlider);
+
+        var tabRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var contentHost = new Grid();
+        foreach ((string name, StackPanel host) in tabHosts)
+        {
+            var tab = new Button
+            {
+                Content = name,
+                Style = (Style)Application.Current.Resources["EditorToolButton"],
+                Tag = name,
+            };
+            tab.Click += (_, _) =>
+            {
+                foreach (var pair in tabHosts)
+                {
+                    pair.Value.Visibility = pair.Key == name ? Visibility.Visible : Visibility.Collapsed;
+                }
+
+                foreach (object child in tabRow.Children)
+                {
+                    if (child is Button button && ReferenceEquals(button.Tag, name))
+                    {
+                        button.Style = (Style)Application.Current.Resources["EditorPrimaryButton"];
+                    }
+                    else if (child is Button other)
+                    {
+                        other.Style = (Style)Application.Current.Resources["EditorToolButton"];
+                    }
+                }
+            };
+            tabRow.Children.Add(tab);
+        }
+
+        SetKind(useImage);
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 280 };
+        panel.Children.Add(tabRow);
+        panel.Children.Add(contentHost);
+        contentHost.Children.Add(backgroundTab);
+        contentHost.Children.Add(layoutTab);
+        contentHost.Children.Add(mockupTab);
+        layoutTab.Visibility = Visibility.Collapsed;
+        mockupTab.Visibility = Visibility.Collapsed;
+
+        _propertiesApply = ApplyCanvasAppearance;
         ShowPropertiesPanel("画面外观", panel, _propertiesApply);
+        _ = UpdateCanvasPreviewCardAsync(
+            canvasPreview,
+            _previewContentFrame,
+            _previewContentWidth,
+            _previewContentHeight,
+            BuildAppearanceFromControls);
+    }
+
+    /// <summary>当前桌面壁纸与系统缓存的候选路径。</summary>
+    private static List<string> WallpaperCandidates()
+    {
+        var candidates = new List<string>();
+        try
+        {
+            string transcoded = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Microsoft",
+                "Windows",
+                "Themes",
+                "TranscodedWallpaper");
+            if (File.Exists(transcoded))
+            {
+                candidates.Add(transcoded);
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            using Microsoft.Win32.RegistryKey? key =
+                Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop");
+            if (key?.GetValue("Wallpaper") is string wallpaper
+                && wallpaper.Length > 0
+                && File.Exists(wallpaper))
+            {
+                candidates.Add(wallpaper);
+            }
+        }
+        catch
+        {
+        }
+
+        return candidates.Distinct().ToList();
+    }
+
+    /// <summary>
+    /// 面板顶部的画布预览卡：用当前内容帧 + 外观走一遍真实合成，
+    /// 所见即导出所得。内容帧缺失时跳过。
+    /// </summary>
+    private async Task UpdateCanvasPreviewCardAsync(
+        Image preview,
+        byte[]? content,
+        int _previewContentWidth,
+        int _previewContentHeight,
+        Func<CanvasAppearance> appearanceProvider)
+    {
+        try
+        {
+            if (content is null || _previewContentWidth <= 0 || _previewContentHeight <= 0 || _project is null)
+            {
+                return;
+            }
+
+            CanvasAppearance appearance = appearanceProvider();
+            var layout = CanvasLayoutSolver.Solve(appearance, _previewContentWidth, _previewContentHeight, _previewContentWidth, _previewContentHeight);
+            var composer = new CanvasComposer(layout, appearance);
+            byte[] canvas = composer.Compose(content, _previewContentWidth, _previewContentHeight, appearance.Mockup);
+            byte[] bmp = EncodeBgraBmp(canvas, layout.CanvasWidth, layout.CanvasHeight);
+            var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            using (var writer = new Windows.Storage.Streams.DataWriter(stream))
+            {
+                writer.WriteBytes(bmp);
+                _ = await writer.StoreAsync();
+                _ = await writer.FlushAsync();
+                writer.DetachStream();
+            }
+
+            stream.Seek(0);
+            var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            await bitmap.SetSourceAsync(stream);
+            preview.Source = bitmap;
+        }
+        catch
+        {
+            // 预览卡失败不影响编辑与导出。
+        }
     }
 
     private static Slider CreateSlider(
@@ -2487,6 +2734,11 @@ public sealed partial class EditorWindow : Window
 
     private readonly Dictionary<string, List<Microsoft.UI.Xaml.Media.Imaging.BitmapImage>>
         _thumbnailCache = new();
+
+    /// <summary>画布预览卡用的内容帧（缩略图解码时顺手保留第一帧 BGRA）。</summary>
+    private byte[]? _previewContentFrame;
+    private int _previewContentWidth;
+    private int _previewContentHeight;
     private bool _thumbnailRefreshQueued;
 
     private void ScheduleThumbnailRefresh()
@@ -2561,6 +2813,13 @@ public sealed partial class EditorWindow : Window
                         }
 
                         ThumbLog($"callback: key={key} bitmaps={bitmaps.Count}");
+                        if (_previewContentFrame is null && frames.Count > 0)
+                        {
+                            _previewContentFrame = frames[0];
+                            _previewContentWidth = ThumbnailWidth;
+                            _previewContentHeight = ThumbnailHeight;
+                        }
+
                         if (bitmaps.Count > 0)
                         {
                             _thumbnailCache[key] = bitmaps;

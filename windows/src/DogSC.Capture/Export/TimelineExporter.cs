@@ -251,7 +251,8 @@ public static class TimelineExporter
                                 bgra,
                                 decodeWidth,
                                 decodeHeight,
-                                canvasBuffer!);
+                                canvasBuffer!,
+                                project.Canvas.Mockup);
                             bgra = canvasBuffer!;
                         }
 

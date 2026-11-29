@@ -222,13 +222,36 @@ public sealed class PointerEventRecorder : IDisposable
         IntPtr window = NativeMethods.WindowFromPoint(point);
         if (window == IntPtr.Zero)
         {
+            DebugClick("hit=none");
             return false;
         }
 
-        window = NativeMethods.GetAncestor(window, NativeMethods.GA_ROOT);
-        return window != IntPtr.Zero
-            && NativeMethods.GetWindowThreadProcessId(window, out uint processId) != 0
+        IntPtr root = NativeMethods.GetAncestor(window, NativeMethods.GA_ROOT);
+        NativeMethods.GetWindowThreadProcessId(root, out uint processId);
+        bool own = root != IntPtr.Zero
+            && processId != 0
             && processId == _ownProcessId;
+        DebugClick($"hit={window.ToInt64():X} root={root.ToInt64():X} pid={processId} own={own}");
+        return own;
+    }
+
+    /// <summary>临时诊断：DOGSC_POINTER_DEBUG=1 时把每次点击的窗口判定写到临时日志。</summary>
+    private static void DebugClick(string message)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("DOGSC_POINTER_DEBUG") != "1")
+            {
+                return;
+            }
+
+            File.AppendAllText(
+                Path.Combine(Path.GetTempPath(), "dogsc-pointer-debug.log"),
+                $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch
+        {
+        }
     }
 
     private void Enqueue(NativeMethods.Point point, PointerEventKind kind, double time)

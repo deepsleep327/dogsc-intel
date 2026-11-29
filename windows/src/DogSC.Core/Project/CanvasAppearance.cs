@@ -3,8 +3,22 @@ using DogSC.Core.Styling;
 
 namespace DogSC.Core.Project;
 
+/// <summary>画布背景素材类型：纯色（默认，向后兼容）或图片（壁纸）。</summary>
+public enum CanvasBackgroundKind
+{
+    SolidColor = 0,
+    Image = 1,
+}
+
+/// <summary>内容画面的拟物外框：无（默认）或 macOS 风格窗口框。</summary>
+public enum CanvasMockupKind
+{
+    None = 0,
+    Window = 1,
+}
+
 /// <summary>
-/// 画布外观：比例、留白、背景色、圆角、描边与阴影。
+/// 画布外观：比例、留白、背景（纯色或壁纸图片+模糊）、圆角、描边、阴影与样机。
 /// 所有字段以「默认值 = 恒等」为原则：旧工程缺少本节时按默认构造，
 /// 导出结果与未引入外观之前的版本逐像素一致。
 /// </summary>
@@ -17,6 +31,8 @@ public sealed record CanvasAppearance
     public const double MaximumBorderWidthFraction = 0.03;
 
     public const double MaximumShadowStrength = 1;
+
+    public const double MaximumBackgroundBlur = 1;
 
     public const double MinimumCustomRatio = 0.1;
 
@@ -39,7 +55,11 @@ public sealed record CanvasAppearance
         double cornerRadius = 0,
         double borderWidth = 0,
         HexColor? borderColor = null,
-        double shadowStrength = 0)
+        double shadowStrength = 0,
+        CanvasBackgroundKind backgroundKind = CanvasBackgroundKind.SolidColor,
+        string? backgroundImagePath = null,
+        double backgroundBlur = 0,
+        CanvasMockupKind mockup = CanvasMockupKind.None)
     {
         Ratio = ratio;
         CustomRatio = customRatio is { } value && double.IsFinite(value)
@@ -63,6 +83,15 @@ public sealed record CanvasAppearance
             double.IsFinite(shadowStrength) ? shadowStrength : 0,
             0,
             MaximumShadowStrength);
+        BackgroundKind = backgroundKind;
+        BackgroundImagePath = string.IsNullOrWhiteSpace(backgroundImagePath)
+            ? null
+            : backgroundImagePath;
+        BackgroundBlur = Math.Clamp(
+            double.IsFinite(backgroundBlur) ? backgroundBlur : 0,
+            0,
+            MaximumBackgroundBlur);
+        Mockup = mockup;
     }
 
     [JsonPropertyName("ratio")]
@@ -94,6 +123,23 @@ public sealed record CanvasAppearance
     [JsonPropertyName("shadowStrength")]
     public double ShadowStrength { get; init; }
 
+    /// <summary>背景素材类型；Image 时使用 <see cref="BackgroundImagePath"/> 的壁纸。</summary>
+    [JsonPropertyName("backgroundKind")]
+    public CanvasBackgroundKind BackgroundKind { get; init; } = CanvasBackgroundKind.SolidColor;
+
+    /// <summary>壁纸图片路径；导出时文件缺失则回退纯色。</summary>
+    [JsonPropertyName("backgroundImagePath")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BackgroundImagePath { get; init; }
+
+    /// <summary>壁纸模糊强度，0=清晰、1=最大模糊。</summary>
+    [JsonPropertyName("backgroundBlur")]
+    public double BackgroundBlur { get; init; }
+
+    /// <summary>内容画面的拟物外框。</summary>
+    [JsonPropertyName("mockup")]
+    public CanvasMockupKind Mockup { get; init; } = CanvasMockupKind.None;
+
     /// <summary>是否与默认外观完全一致（导出可走无合成的原速通道）。</summary>
     [JsonIgnore]
     public bool IsIdentity =>
@@ -101,7 +147,11 @@ public sealed record CanvasAppearance
         && PaddingFraction <= 0
         && CornerRadiusFraction <= 0
         && BorderWidthFraction <= 0
-        && ShadowStrength <= 0;
+        && ShadowStrength <= 0
+        && BackgroundKind == CanvasBackgroundKind.SolidColor
+        && string.IsNullOrEmpty(BackgroundImagePath)
+        && BackgroundBlur <= 0
+        && Mockup == CanvasMockupKind.None;
 
     /// <summary>返回经过全套钳制的副本；工程加载入口用它拦截手改的越界值。</summary>
     public CanvasAppearance Normalized() => new(
@@ -112,7 +162,11 @@ public sealed record CanvasAppearance
         CornerRadiusFraction,
         BorderWidthFraction,
         BorderColor,
-        ShadowStrength);
+        ShadowStrength,
+        BackgroundKind,
+        BackgroundImagePath,
+        BackgroundBlur,
+        Mockup);
 
     /// <summary>画布宽高比；Adaptive 时返回源画面比例。</summary>
     public double ResolveRatio(int sourceWidth, int sourceHeight)
