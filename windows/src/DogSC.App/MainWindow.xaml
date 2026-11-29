@@ -459,17 +459,6 @@
                     TextWrapping="Wrap" />
             </StackPanel>
 
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button
-                    Click="ContinueLastProjectClick"
-                    Content="继续上次项目"
-                    Style="{StaticResource IslandTextButton}" />
-                <Button
-                    Click="OpenNotesClick"
-                    Content="打开备忘录"
-                    Style="{StaticResource IslandTextButton}" />
-            </StackPanel>
-
             <StackPanel
                 VerticalAlignment="Center"
                 Orientation="Horizontal"
@@ -496,11 +485,21 @@
                 Opacity="0.55"
                 TextWrapping="Wrap" />
 
-            <Button
-                HorizontalAlignment="Left"
-                Click="ExitClick"
-                Content="退出 DogSC"
-                Style="{StaticResource IslandTextButton}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button
+                    Click="ContinueLastProjectClick"
+                    Content="继续上次项目"
+                    Style="{StaticResource IslandTextButton}" />
+                <Button
+                    Click="OpenNotesClick"
+                    Content="打开备忘录"
+                    Style="{StaticResource IslandTextButton}" />
+                <Button
+                    Click="ExitClick"
+                    Content="退出"
+                    Style="{StaticResource IslandTextButton}"
+                    ToolTipService.ToolTip="退出 DogSC（停止录制并关闭）" />
+            </StackPanel>
         </StackPanel>
     </Grid>
 </Window>
