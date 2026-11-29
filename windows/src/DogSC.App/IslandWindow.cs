@@ -104,6 +104,17 @@ internal static class IslandWindow
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
 
+    /// <summary>DWMWA_NCRENDERING_POLICY；禁用后 DWM 不再画 1px 窗口框线。</summary>
+    private const int DwmwaNcRenderingPolicy = 2;
+    private const int DwmNcRenderingPolicyDisabled = 1;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(
+        IntPtr hwnd,
+        int attribute,
+        ref int value,
+        int size);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect32
     {
@@ -137,6 +148,15 @@ internal static class IslandWindow
             presenter.IsMaximizable = false;
             presenter.IsMinimizable = false;
         }
+
+        // 圆角区域只裁剪应用内容；DWM 仍沿窗口矩形画 1px 框线，
+        // 在浅色桌面上表现为浮岛上下两条灰线与右侧贴边短黑线——禁用之。
+        int ncPolicy = DwmNcRenderingPolicyDisabled;
+        _ = DwmSetWindowAttribute(
+            hwnd,
+            DwmwaNcRenderingPolicy,
+            ref ncPolicy,
+            sizeof(int));
 
         UpdateCaptureExclusion(window, LoadHidePreference());
     }
