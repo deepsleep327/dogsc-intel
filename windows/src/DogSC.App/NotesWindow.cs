@@ -1,4 +1,3 @@
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -8,18 +7,38 @@ using Windows.Graphics;
 namespace DogSC.App;
 
 /// <summary>
-/// 备忘录浮窗：无边框、置顶、随「录制时隐藏浮岛」偏好一起从录制画面中排除，
-/// 可当提词器用。与录制浮岛共用 IslandWindow 的窗口策略与拖动手势。
+/// 备忘录提词器浮窗：无边框、置顶、随「录制时隐藏浮岛」偏好从录制画面中排除。
+/// 提词控制：自动滚动（播放/暂停 + 三档速度）与字号调节；内容自动保存。
 /// </summary>
 public sealed class NotesWindow : Window
 {
-    private const int Width = 280;
-    private const int Height = 340;
+    private const int WindowWidth = 280;
+    private const int WindowHeight = 380;
+
+    private static readonly double[] ScrollSpeeds = { 40, 90, 160 };
+    private static readonly string[] ScrollSpeedLabels = { "慢", "中", "快" };
 
     private readonly TextBox _editor;
+    private readonly Button _scrollButton;
+    private readonly Button _speedDownButton;
+    private readonly Button _speedUpButton;
+    private readonly TextBlock _speedLabel;
+    private readonly Button _fontDownButton;
+    private readonly TextBlock _fontLabel;
+    private readonly Button _fontUpButton;
+    private readonly TextBlock _saveState;
+
+    private ScrollViewer? _editorScrollViewer;
+    private readonly DispatcherTimer _scrollTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(800) };
+
+    private bool _autoScrolling;
+    private int _scrollSpeedIndex = 1;
+    private double _fontSize = 13;
+
     private bool _dragging;
-    private Windows.Graphics.PointInt32 _dragCursor;
-    private Windows.Graphics.PointInt32 _dragWindow;
+    private PointInt32 _dragCursor;
+    private PointInt32 _dragWindow;
 
     public TextBox Editor => _editor;
 
@@ -27,6 +46,10 @@ public sealed class NotesWindow : Window
     {
         IslandWindow.Configure(this);
 
+        _scrollTimer.Tick += (_, _) => AutoScrollTick();
+        _saveTimer.Tick += (_, _) => SaveNow();
+
+        // 顶栏（拖动区 + 关闭）
         var titleBar = new Grid
         {
             Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xF1, 0xF2, 0xF4)),
@@ -60,19 +83,71 @@ public sealed class NotesWindow : Window
         Grid.SetColumn(closeButton, 1);
         titleBar.Children.Add(closeButton);
 
+        // 编辑区
         _editor = new TextBox
         {
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             PlaceholderText = "在这里记要点、贴提词稿…",
-            FontSize = 13,
+            FontSize = _fontSize,
             BorderThickness = new Thickness(0),
             Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x00, 0, 0, 0)),
         };
         Microsoft.UI.Xaml.Controls.ScrollViewer.SetVerticalScrollBarVisibility(
             _editor,
             ScrollBarVisibility.Auto);
-        Grid.SetRow(_editor, 1);
+        _editor.Loaded += (_, _) => _editorScrollViewer = FindScrollViewer(_editor);
+        _editor.TextChanged += (_, _) =>
+        {
+            _saveTimer.Stop();
+            _saveTimer.Start();
+        };
+
+        // 提词控制条：播放/暂停 · 速度 · 字号
+        _scrollButton = ControlButton("\uE768", "开始自动滚动提词");
+        _scrollButton.Click += (_, _) => ToggleAutoScroll();
+        _speedDownButton = ControlButton("−", "减慢滚动速度");
+        _speedDownButton.Click += (_, _) => ChangeSpeed(-1);
+        _speedLabel = SpeedLabel();
+        _speedUpButton = ControlButton("+", "加快滚动速度");
+        _speedUpButton.Click += (_, _) => ChangeSpeed(1);
+        _fontDownButton = ControlButton("A−", "减小字号");
+        _fontDownButton.Click += (_, _) => ChangeFontSize(-1);
+        _fontLabel = new TextBlock
+        {
+            Text = $"{_fontSize:0}",
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            MinWidth = 22,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _fontUpButton = ControlButton("A+", "增大字号");
+        _fontUpButton.Click += (_, _) => ChangeFontSize(1);
+
+        var controlBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Spacing = 6,
+        };
+        controlBar.Children.Add(_scrollButton);
+        controlBar.Children.Add(Separator());
+        controlBar.Children.Add(_speedDownButton);
+        controlBar.Children.Add(_speedLabel);
+        controlBar.Children.Add(_speedUpButton);
+        controlBar.Children.Add(Separator());
+        controlBar.Children.Add(_fontDownButton);
+        controlBar.Children.Add(_fontLabel);
+        controlBar.Children.Add(_fontUpButton);
+
+        // 底部状态
+        _saveState = new TextBlock
+        {
+            Text = "内容自动保存在本机",
+            FontSize = 10,
+            Opacity = 0.4,
+            Margin = new Thickness(12, 4, 12, 6),
+        };
 
         var root = new Grid
         {
@@ -81,24 +156,25 @@ public sealed class NotesWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(titleBar, 0);
         root.Children.Add(titleBar);
+        Grid.SetRow(_editor, 1);
         root.Children.Add(_editor);
-
-        var footer = new TextBlock
-        {
-            Text = "内容自动保存在本机",
-            FontSize = 10,
-            Opacity = 0.4,
-            Margin = new Thickness(12, 4, 12, 6),
-        };
-        Grid.SetRow(footer, 2);
-        root.Children.Add(footer);
+        Grid.SetRow(controlBar, 2);
+        root.Children.Add(controlBar);
+        Grid.SetRow(_saveState, 3);
+        root.Children.Add(_saveState);
 
         Content = root;
         Title = "DogSC 备忘录";
 
-        IslandWindow.SetIslandSize(this, Width, Height, 12, centerOnWorkArea: true);
+        IslandWindow.SetIslandSize(this, WindowWidth, WindowHeight, 12, centerOnWorkArea: true);
 
+        _fontSize = IslandWindow.LoadNotesFontSize();
+        _editor.FontSize = _fontSize;
+        _fontLabel.Text = $"{_fontSize:0}";
         try
         {
             if (File.Exists(IslandWindow.NotesFile))
@@ -111,26 +187,134 @@ public sealed class NotesWindow : Window
             // 备忘录读取失败按空内容开始。
         }
 
-        var saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
-        saveTimer.Tick += (_, _) =>
+        Closed += (_, _) => _scrollTimer.Stop();
+    }
+
+    private static Button ControlButton(string text, string tooltip)
+    {
+        var button = new Button
         {
-            saveTimer.Stop();
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(IslandWindow.NotesFile)!);
-                File.WriteAllText(IslandWindow.NotesFile, _editor.Text);
-            }
-            catch
-            {
-                // 存档失败不打断输入。
-            }
+            Content = text,
+            Style = (Style)Application.Current.Resources["EditorToolButton"],
+            MinHeight = 28,
+            MinWidth = 30,
+            Padding = new Thickness(6, 2, 6, 2),
+            FontSize = 11,
         };
-        _editor.TextChanged += (_, _) =>
+        ToolTipService.SetToolTip(button, tooltip);
+        return button;
+    }
+
+    private static TextBlock SpeedLabel() => new()
+    {
+        Text = "中",
+        FontSize = 11,
+        VerticalAlignment = VerticalAlignment.Center,
+        MinWidth = 20,
+        HorizontalAlignment = HorizontalAlignment.Center,
+    };
+
+    private static Border Separator() => new()
+    {
+        Width = 1,
+        Height = 18,
+        Margin = new Thickness(2, 0, 2, 0),
+        Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xE4, 0xE7, 0xEB)),
+    };
+
+    private void ToggleAutoScroll()
+    {
+        if (_autoScrolling)
         {
-            saveTimer.Stop();
-            saveTimer.Start();
-        };
-        Closed += (_, _) => saveTimer.Stop();
+            _autoScrolling = false;
+            _scrollTimer.Stop();
+            _scrollButton.Content = "\uE768";
+            ToolTipService.SetToolTip(_scrollButton, "开始自动滚动提词");
+            return;
+        }
+
+        if (_editorScrollViewer is null)
+        {
+            _editorScrollViewer = FindScrollViewer(_editor);
+            if (_editorScrollViewer is null)
+            {
+                return;
+            }
+        }
+
+        _autoScrolling = true;
+        _scrollButton.Content = "\uE769";
+        ToolTipService.SetToolTip(_scrollButton, "暂停自动滚动");
+        _scrollTimer.Start();
+    }
+
+    private void AutoScrollTick()
+    {
+        if (_editorScrollViewer is null)
+        {
+            return;
+        }
+
+        double delta = ScrollSpeeds[_scrollSpeedIndex] * _scrollTimer.Interval.TotalSeconds;
+        double next = _editorScrollViewer.VerticalOffset + delta;
+        double max = Math.Max(_editorScrollViewer.ScrollableHeight, 0);
+        if (next >= max)
+        {
+            _editorScrollViewer.ChangeView(null, max, null, true);
+            ToggleAutoScroll();
+            return;
+        }
+
+        _editorScrollViewer.ChangeView(null, next, null, true);
+    }
+
+    private void ChangeSpeed(int direction)
+    {
+        _scrollSpeedIndex = Math.Clamp(_scrollSpeedIndex + direction, 0, ScrollSpeeds.Length - 1);
+        _speedLabel.Text = ScrollSpeedLabels[_scrollSpeedIndex];
+    }
+
+    private void ChangeFontSize(int direction)
+    {
+        _fontSize = Math.Clamp(_fontSize + direction, 11, 26);
+        _editor.FontSize = _fontSize;
+        _fontLabel.Text = $"{_fontSize:0}";
+        IslandWindow.SaveNotesFontSize(_fontSize);
+    }
+
+    private void SaveNow()
+    {
+        _saveTimer.Stop();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(IslandWindow.NotesFile)!);
+            File.WriteAllText(IslandWindow.NotesFile, _editor.Text);
+            _saveState.Text = $"已自动保存 · {DateTime.Now:HH:mm:ss}";
+        }
+        catch
+        {
+            _saveState.Text = "自动保存失败（内容仍在窗口中）";
+        }
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        if (root is ScrollViewer viewer)
+        {
+            return viewer;
+        }
+
+        int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int index = 0; index < count; index++)
+        {
+            var found = FindScrollViewer(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, index));
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+
+        return null;
     }
 
     private void TitleBarPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -153,7 +337,7 @@ public sealed class NotesWindow : Window
             return;
         }
 
-        Windows.Graphics.PointInt32 cursor = IslandWindow.GetCursorPosition();
+        PointInt32 cursor = IslandWindow.GetCursorPosition();
         IslandWindow.MoveTo(
             this,
             _dragWindow.X + (cursor.X - _dragCursor.X),

@@ -38,6 +38,49 @@ internal static class IslandWindow
     /// <summary>备忘录内容存档。</summary>
     public static string NotesFile => Path.Combine(StateDirectory, "notes.txt");
 
+    /// <summary>提词器字号偏好（load-modify-save 模式）。</summary>
+    public static double LoadNotesFontSize()
+    {
+        try
+        {
+            if (!File.Exists(SettingsFile))
+            {
+                return 13;
+            }
+
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(SettingsFile));
+            return document.RootElement.TryGetProperty("notesFontSize", out JsonElement value)
+                && value.TryGetDouble(out double size)
+                    ? Math.Clamp(size, 11, 26)
+                    : 13;
+        }
+        catch
+        {
+            return 13;
+        }
+    }
+
+    public static void SaveNotesFontSize(double size)
+    {
+        try
+        {
+            IslandSettings settings = LoadSettings();
+            Directory.CreateDirectory(StateDirectory);
+            File.WriteAllText(
+                SettingsFile,
+                JsonSerializer.Serialize(new
+                {
+                    hideFromCapture = settings.HideFromCapture,
+                    codec = settings.Codec,
+                    notesFontSize = Math.Clamp(size, 11, 26),
+                }));
+        }
+        catch
+        {
+            // 偏好写盘失败不影响当前会话。
+        }
+    }
+
     /// <summary>浮岛持久化设置：防捕获偏好 + 录制编码。</summary>
     internal sealed record IslandSettings(bool HideFromCapture, string Codec)
     {
