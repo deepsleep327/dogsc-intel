@@ -35,6 +35,9 @@ internal static class IslandWindow
 
     private static string SettingsFile => Path.Combine(StateDirectory, "island-settings.json");
 
+    /// <summary>备忘录内容存档。</summary>
+    public static string NotesFile => Path.Combine(StateDirectory, "notes.txt");
+
     /// <summary>浮岛持久化设置：防捕获偏好 + 录制编码。</summary>
     internal sealed record IslandSettings(bool HideFromCapture, string Codec)
     {

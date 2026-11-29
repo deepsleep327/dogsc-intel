@@ -26,7 +26,7 @@ public sealed partial class MainWindow : Window
     private const int CompletionWidth = 448;
     private const int CompletionHeight = 56;
     private const int SettingsWidth = 420;
-    private const int SettingsHeight = 548;
+    private const int SettingsHeight = 648;
 
     private readonly RecorderController _controller = new();
     private readonly DispatcherTimer _timer = new();
@@ -48,6 +48,7 @@ public sealed partial class MainWindow : Window
     private bool _dragging;
     private bool _hideIslandFromCapture;
     private string _codec = "h264";
+    private NotesWindow? _notesWindow;
     private uint _islandDpi;
     private XamlRoot? _hookedXamlRoot;
     private (int Width, int Height, double Corner) _islandMetrics =
@@ -67,7 +68,14 @@ public sealed partial class MainWindow : Window
         {
             Interval = TimeSpan.FromSeconds(3),
         };
-        captureExclusionTimer.Tick += (_, _) => IslandWindow.UpdateCaptureExclusion(this, _hideIslandFromCapture);
+        captureExclusionTimer.Tick += (_, _) =>
+        {
+            IslandWindow.UpdateCaptureExclusion(this, _hideIslandFromCapture);
+            if (_notesWindow is not null)
+            {
+                IslandWindow.UpdateCaptureExclusion(_notesWindow, _hideIslandFromCapture);
+            }
+        };
         captureExclusionTimer.Start();
 
         IslandWindow.IslandSettings settings = IslandWindow.LoadSettings();
@@ -244,6 +252,23 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>备忘录浮窗与浮岛共享防捕获偏好（提词器不进画面）。</summary>
+    public void OpenNotes()
+    {
+        if (_notesWindow is null)
+        {
+            _notesWindow = new NotesWindow();
+            _notesWindow.Closed += (_, _) => _notesWindow = null;
+            _notesWindow.Activate();
+            IslandWindow.UpdateCaptureExclusion(_notesWindow, _hideIslandFromCapture);
+            return;
+        }
+
+        _notesWindow.Activate();
+    }
+
+    private void OpenNotesClick(object sender, RoutedEventArgs e) => OpenNotes();
+
     private void CodecChecked(object sender, RoutedEventArgs e)
     {
         _codec = CodecHevc.IsChecked == true ? "hevc" : "h264";
@@ -314,6 +339,10 @@ public sealed partial class MainWindow : Window
         _hideIslandFromCapture = HideFromCaptureToggle.IsOn;
         IslandWindow.SaveSettings(new IslandWindow.IslandSettings(_hideIslandFromCapture, _codec));
         IslandWindow.UpdateCaptureExclusion(this, _hideIslandFromCapture);
+        if (_notesWindow is not null)
+        {
+            IslandWindow.UpdateCaptureExclusion(_notesWindow, _hideIslandFromCapture);
+        }
     }
 
     private void SettingsClick(object sender, RoutedEventArgs e) => ShowSettingsState();

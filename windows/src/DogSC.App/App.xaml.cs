@@ -41,6 +41,11 @@ public partial class App : Application
         {
             _window = new MainWindow();
             _window.Activate();
+            // --notes：启动即打开备忘录浮窗（提词器），便于直接验证与快捷使用。
+            if (Environment.GetCommandLineArgs().Contains("--notes"))
+            {
+                ((MainWindow)_window).OpenNotes();
+            }
         }
         catch (Exception exception)
         {
