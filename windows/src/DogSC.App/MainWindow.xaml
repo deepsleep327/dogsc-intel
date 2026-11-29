@@ -411,23 +411,31 @@
                 ToolTipService.ToolTip="开启后浮岛不进入录制画面；远程工具（ToDesk/Sunshine 等）连着时请关闭，否则看不到浮岛"
                 Toggled="HideFromCaptureToggled" />
 
-            <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="16">
+            <StackPanel Spacing="4">
+                <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="16">
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Opacity="0.7"
+                        Text="编码" />
+                    <RadioButton
+                        x:Name="CodecH264"
+                        Content="H.264"
+                        GroupName="Codec"
+                        Checked="CodecChecked" />
+                    <RadioButton
+                        x:Name="CodecHevc"
+                        Content="HEVC"
+                        GroupName="Codec"
+                        ToolTipService.ToolTip="需要硬件 HEVC 编码器；不可用时录制会自动回退 H.264"
+                        Checked="CodecChecked" />
+                </StackPanel>
                 <TextBlock
-                    VerticalAlignment="Center"
-                    FontSize="12"
-                    Opacity="0.7"
-                    Text="编码" />
-                <RadioButton
-                    x:Name="CodecH264"
-                    Content="H.264"
-                    GroupName="Codec"
-                    Checked="CodecChecked" />
-                <RadioButton
-                    x:Name="CodecHevc"
-                    Content="HEVC"
-                    GroupName="Codec"
-                    ToolTipService.ToolTip="需要硬件 HEVC 编码器；不可用时录制会自动回退 H.264"
-                    Checked="CodecChecked" />
+                    x:Name="HardwareEncodersText"
+                    FontSize="10.5"
+                    Opacity="0.55"
+                    Text="硬件编码：探测中…"
+                    TextWrapping="Wrap" />
             </StackPanel>
 
             <Button

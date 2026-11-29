@@ -228,6 +228,22 @@ public sealed partial class MainWindow : Window
         UpdateAreaText();
     }
 
+    /// <summary>列出本机注册的硬件编码器；纯 NVIDIA 机器会得到空列表。</summary>
+    private void UpdateHardwareEncodersText()
+    {
+        try
+        {
+            var hardware = DogSC.Capture.Encoding.EncoderProbe.HardwareEncoderNames();
+            HardwareEncodersText.Text = hardware.Count > 0
+                ? "硬件编码：" + string.Join("、", hardware)
+                : "硬件编码：未检测到（使用软件编码）";
+        }
+        catch
+        {
+            HardwareEncodersText.Text = "硬件编码：探测失败（不影响录制）";
+        }
+    }
+
     private void CodecChecked(object sender, RoutedEventArgs e)
     {
         _codec = CodecHevc.IsChecked == true ? "hevc" : "h264";
@@ -320,6 +336,7 @@ public sealed partial class MainWindow : Window
         HideFromCaptureToggle.IsOn = _hideIslandFromCapture;
         CodecH264.IsChecked = _codec != "hevc";
         CodecHevc.IsChecked = _codec == "hevc";
+        UpdateHardwareEncodersText();
         UpdateAudioIcons();
         UpdateAreaText();
         ApplyIslandSize(SettingsWidth, SettingsHeight, 28);
