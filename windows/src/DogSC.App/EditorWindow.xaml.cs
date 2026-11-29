@@ -1058,6 +1058,26 @@ public sealed partial class EditorWindow : Window
     private void AddZoomClick(object sender, RoutedEventArgs e) =>
         AddZoomAtPlayhead();
 
+    private void FramePreviousClick(object sender, RoutedEventArgs e) => StepFrame(-1);
+
+    private void FrameNextClick(object sender, RoutedEventArgs e) => StepFrame(1);
+
+    /// <summary>按 1/30 秒步进播放头（对齐预览帧粒度），步进时暂停。</summary>
+    private void StepFrame(int direction)
+    {
+        if (_map is null || _exporting)
+        {
+            return;
+        }
+
+        if (_isPlaying)
+        {
+            PausePlayback();
+        }
+
+        SeekTo(Math.Clamp(_playhead + direction / 30.0, 0, _map.OutputDuration));
+    }
+
     private void TimelineSeekRequested(double outputTime)
     {
         if (_exporting)

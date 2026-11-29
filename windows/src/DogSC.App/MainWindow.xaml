@@ -6,12 +6,12 @@
 
     <Grid
         x:Name="IslandRoot"
-        Background="#F216171B"
+        Background="#F6FFFFFF"
         PointerCaptureLost="GripCaptureLost"
         PointerMoved="GripMoved"
         PointerPressed="GripPressed"
         PointerReleased="GripReleased"
-        RequestedTheme="Dark">
+        RequestedTheme="Light">
 
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator
@@ -59,7 +59,7 @@
                 Padding="14,0,11,0"
                 VerticalAlignment="Center"
                 AutomationProperties.Name="录制目标"
-                Background="#14FFFFFF"
+                Background="#12000000"
                 BorderThickness="0"
                 Click="ModeClick"
                 CornerRadius="20"
@@ -69,14 +69,14 @@
                         <Path
                             x:Name="DisplayGlyphPath"
                             Data="M2,3 L18,3 L18,13 L2,13 Z M7,16 L13,16"
-                            Stroke="#EAFFFFFF"
+                            Stroke="#E6222226"
                             StrokeLineJoin="Round"
                             StrokeThickness="1.5"
                             Stretch="Uniform" />
                         <Path
                             x:Name="WindowGlyphPath"
                             Data="M2,3 L18,3 L18,15 L2,15 Z M2,6 L18,6"
-                            Stroke="#EAFFFFFF"
+                            Stroke="#E6222226"
                             StrokeLineJoin="Round"
                             StrokeThickness="1.5"
                             Stretch="Uniform"
@@ -84,7 +84,7 @@
                         <Path
                             x:Name="AreaGlyphPath"
                             Data="M2,7 L2,3 L6,3 M12,3 L16,3 L16,7 M16,12 L16,16 L12,16 M6,16 L2,16 L2,12"
-                            Stroke="#EAFFFFFF"
+                            Stroke="#E6222226"
                             StrokeLineJoin="Round"
                             StrokeThickness="1.5"
                             Stretch="Uniform"
@@ -127,7 +127,7 @@
                             X2="17"
                             Y1="17"
                             Y2="1"
-                            Stroke="#EAFFFFFF"
+                            Stroke="#E6222226"
                             StrokeThickness="1.4" />
                     </Grid>
                 </Button>
@@ -234,7 +234,7 @@
                         Padding="3,0"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Top"
-                        Background="#33FFFFFF"
+                        Background="#22000000"
                         CornerRadius="6"
                         Visibility="Collapsed">
                         <TextBlock
@@ -292,7 +292,7 @@
             <FontIcon
                 VerticalAlignment="Center"
                 FontSize="16"
-                Foreground="#4CD97B"
+                Foreground="#2E7D32"
                 Glyph="&#xE73E;" />
             <TextBlock
                 x:Name="SavedText"
@@ -371,7 +371,7 @@
                 x:Name="TargetList"
                 Height="112"
                 Padding="0"
-                Background="#12FFFFFF"
+                Background="#0A000000"
                 BorderThickness="0"
                 CornerRadius="10"
                 SelectionMode="Single" />

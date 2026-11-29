@@ -154,6 +154,19 @@
                     BorderThickness="1"
                     CornerRadius="24">
                     <Button
+                        x:Name="FramePreviousButton"
+                        Width="32"
+                        Height="36"
+                        Padding="0"
+                        AutomationProperties.Name="上一帧"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="FramePreviousClick"
+                        CornerRadius="8"
+                        ToolTipService.ToolTip="上一帧">
+                        <FontIcon FontSize="12" Glyph="&#xE76B;" />
+                    </Button>
+                    <Button
                         x:Name="PlayButton"
                         Width="36"
                         Height="36"
@@ -169,6 +182,19 @@
                             FontSize="14"
                             Foreground="White"
                             Glyph="&#xE768;" />
+                    </Button>
+                    <Button
+                        x:Name="FrameNextButton"
+                        Width="32"
+                        Height="36"
+                        Padding="0"
+                        AutomationProperties.Name="下一帧"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="FrameNextClick"
+                        CornerRadius="8"
+                        ToolTipService.ToolTip="下一帧">
+                        <FontIcon FontSize="12" Glyph="&#xE76C;" />
                     </Button>
                     <TextBlock
                         x:Name="TimeText"

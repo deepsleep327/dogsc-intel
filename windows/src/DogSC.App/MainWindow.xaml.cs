@@ -141,7 +141,7 @@ public sealed partial class MainWindow : Window
         try
         {
             SystemBackdrop = new MicaBackdrop();
-            IslandRoot.Background = new SolidColorBrush(Color.FromArgb(0xD2, 0x16, 0x17, 0x1B));
+            IslandRoot.Background = new SolidColorBrush(Color.FromArgb(0xD2, 0xFF, 0xFF, 0xFF));
         }
         catch
         {
