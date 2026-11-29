@@ -490,31 +490,62 @@ public sealed partial class EditorTimelineControl : UserControl
 
             if (width > 52)
             {
-                var label = new TextBlock
+                string caption = $"片段 {index} · {FormatClipDuration(segment.OutputDuration)}"
+                    + $" · {segment.PlaybackRate:0.##}×";
+                if (hasThumbnails)
                 {
-                    Text = $"片段 {index} · {FormatClipDuration(segment.OutputDuration)}"
-                        + $" · {segment.PlaybackRate:0.##}×",
-                    FontSize = 11,
-                    Foreground = Brush(P.ScreenClipInk),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxWidth = Math.Max(width - 16, 4),
-                };
-                Canvas.SetLeft(label, x + 8);
-                Canvas.SetTop(label, ScreenTop + 17);
-                Surface.Children.Add(label);
+                    // 胶片条上文字压图难读：改为 Mac 式深色小徽章。
+                    string range = $"{FormatSourceTime(segment.SourceStart)} → {FormatSourceTime(segment.SourceEnd)}";
+                    double badgeWidth = Math.Min(caption.Length * 6.6 + 18, Math.Max(width - 12, 30));
+                    AddRectangle(
+                        x + 6,
+                        ScreenTop + 12,
+                        badgeWidth,
+                        22,
+                        Brush(P.Ink, 185),
+                        null,
+                        0,
+                        5);
+                    var badgeText = new TextBlock
+                    {
+                        Text = caption,
+                        FontSize = 10.5,
+                        Foreground = Brush(255, 255, 255),
+                        MaxWidth = Math.Max(badgeWidth - 12, 6),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                    };
+                    Canvas.SetLeft(badgeText, x + 12);
+                    Canvas.SetTop(badgeText, ScreenTop + 15);
+                    Surface.Children.Add(badgeText);
+                    _ = range;
+                }
+                else
+                {
+                    var label = new TextBlock
+                    {
+                        Text = caption,
+                        FontSize = 11,
+                        Foreground = Brush(P.ScreenClipInk),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = Math.Max(width - 16, 4),
+                    };
+                    Canvas.SetLeft(label, x + 8);
+                    Canvas.SetTop(label, ScreenTop + 17);
+                    Surface.Children.Add(label);
 
-                var sourceLabel = new TextBlock
-                {
-                    Text = $"{FormatSourceTime(segment.SourceStart)} → {FormatSourceTime(segment.SourceEnd)}",
-                    FontSize = 9.5,
-                    Foreground = Brush(P.ScreenClipSubInk),
-                    Opacity = 0.75,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxWidth = Math.Max(width - 16, 4),
-                };
-                Canvas.SetLeft(sourceLabel, x + 8);
-                Canvas.SetTop(sourceLabel, ScreenTop + 37);
-                Surface.Children.Add(sourceLabel);
+                    var sourceLabel = new TextBlock
+                    {
+                        Text = $"{FormatSourceTime(segment.SourceStart)} → {FormatSourceTime(segment.SourceEnd)}",
+                        FontSize = 9.5,
+                        Foreground = Brush(P.ScreenClipSubInk),
+                        Opacity = 0.75,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = Math.Max(width - 16, 4),
+                    };
+                    Canvas.SetLeft(sourceLabel, x + 8);
+                    Canvas.SetTop(sourceLabel, ScreenTop + 37);
+                    Surface.Children.Add(sourceLabel);
+                }
             }
 
             if (selected && width > TrimHandleWidth * 2)
@@ -664,7 +695,12 @@ public sealed partial class EditorTimelineControl : UserControl
         int bars = (int)Math.Clamp(width / 3, 6, 240);
         double midY = top + AudioHeight / 2.0;
         double amplitude = AudioHeight / 2.0 - 6;
-        var stroke = Brush(color, 220);
+        // 深化两档的描边色，保证在浅色轨道填充上有对比。
+        var stroke = Brush(
+            (byte)(color.R * 45 / 100),
+            (byte)(color.G * 45 / 100),
+            (byte)(color.B * 45 / 100),
+            235);
         for (int index = 0; index < bars; index++)
         {
             double outputTime = slice.OutputStart
@@ -678,13 +714,8 @@ public sealed partial class EditorTimelineControl : UserControl
             }
 
             float level = Math.Clamp(peaks[bucket], 0, 1);
-            if (level <= 0.004)
-            {
-                continue;
-            }
-
             double barX = x + (index + 0.5) * width / bars;
-            double halfSpan = amplitude * level;
+            double halfSpan = Math.Max(amplitude * level, 0.8);
             Surface.Children.Add(new Line
             {
                 X1 = barX,
@@ -692,7 +723,7 @@ public sealed partial class EditorTimelineControl : UserControl
                 Y1 = midY - halfSpan,
                 Y2 = midY + halfSpan,
                 Stroke = stroke,
-                StrokeThickness = 1.4,
+                StrokeThickness = 1.8,
             });
         }
     }

@@ -2207,7 +2207,28 @@ public sealed partial class EditorWindow : Window
 
     // ---------- 画面外观设置 ----------
 
-    private async void CanvasSettingsClick(object sender, RoutedEventArgs e)
+    private Action? _propertiesApply;
+
+    private void ShowPropertiesPanel(string title, UIElement content, Action apply)
+    {
+        PropertiesTitle.Text = title;
+        PropertiesHost.Content = content;
+        _propertiesApply = apply;
+        PropertiesPanel.Visibility = Visibility.Visible;
+    }
+
+    private void PropertiesCloseClick(object sender, RoutedEventArgs e)
+    {
+        PropertiesPanel.Visibility = Visibility.Collapsed;
+        _propertiesApply = null;
+    }
+
+    private void PropertiesApplyClick(object sender, RoutedEventArgs e)
+    {
+        _propertiesApply?.Invoke();
+    }
+
+    private void CanvasSettingsClick(object sender, RoutedEventArgs e)
     {
         if (_exporting || _project is null)
         {
@@ -2268,12 +2289,13 @@ public sealed partial class EditorWindow : Window
                 ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)]
                     == CanvasAspectRatio.Custom;
 
-        var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 280 };
         panel.Children.Add(new TextBlock
         {
             Text = "比例",
             FontSize = 12,
-            Opacity = 0.6,
+            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                Windows.UI.Color.FromArgb(0xFF, 0x6B, 0x71, 0x78)),
         });
         panel.Children.Add(ratioBox);
         panel.Children.Add(customRatioBox);
@@ -2283,42 +2305,10 @@ public sealed partial class EditorWindow : Window
         panel.Children.Add(borderSlider);
         panel.Children.Add(borderColorBox);
         panel.Children.Add(shadowSlider);
-        panel.Children.Add(new TextBlock
-        {
-            Text = "改动会保存到工程并影响导出画面；默认值 = 与当前导出一致。",
-            FontSize = 11,
-            Opacity = 0.45,
-            TextWrapping = TextWrapping.Wrap,
-        });
 
-        var dialog = new ContentDialog
+        _propertiesApply = () =>
         {
-            Title = "画面外观",
-            Content = new ScrollViewer
-            {
-                MaxHeight = 480,
-                Content = panel,
-            },
-            PrimaryButtonText = "应用",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            RequestedTheme = ElementTheme.Dark,
-            XamlRoot = Root.XamlRoot,
-        };
-
-        try
-        {
-            if (await ShowDialogGuardedAsync(dialog) != ContentDialogResult.Primary)
-            {
-                return;
-            }
-        }
-        catch
-        {
-            return;
-        }
-
-        CanvasAspectRatio ratio = ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)];
+            CanvasAspectRatio ratio = ratios[Math.Clamp(ratioBox.SelectedIndex, 0, ratios.Count - 1)];
         double? customRatio = null;
         bool customRatioUnparsed = false;
         if (ratio == CanvasAspectRatio.Custom)
@@ -2347,14 +2337,16 @@ public sealed partial class EditorWindow : Window
             borderWidth: borderSlider.Value / 100,
             borderColor: ParseColor(borderColorBox.Text, current.BorderColor),
             shadowStrength: shadowSlider.Value / 100);
-        _project = _project.WithCanvas(appearance);
-        SaveNow();
-        UpdatePreviewZoom();
-        SetStatus(
-            $"画面外观已更新 · {ratio.ToRawValue()} · 留白 {paddingSlider.Value:0}%"
-            + (customRatioUnparsed
-                ? " · 自定义比例无法解析，已按源比例处理"
-                : ""));
+            _project = _project.WithCanvas(appearance);
+            SaveNow();
+            UpdatePreviewZoom();
+            SetStatus(
+                $"画面外观已更新 · {ratio.ToRawValue()} · 留白 {paddingSlider.Value:0}%"
+                + (customRatioUnparsed
+                    ? " · 自定义比例无法解析，已按源比例处理"
+                    : ""));
+        };
+        ShowPropertiesPanel("画面外观", panel, _propertiesApply);
     }
 
     private static Slider CreateSlider(
@@ -2381,7 +2373,7 @@ public sealed partial class EditorWindow : Window
 
     // ---------- 光标设置 ----------
 
-    private async void CursorSettingsClick(object sender, RoutedEventArgs e)
+    private void CursorSettingsClick(object sender, RoutedEventArgs e)
     {
         if (_exporting || _project is null)
         {
@@ -2420,7 +2412,7 @@ public sealed partial class EditorWindow : Window
             3,
             0.05);
 
-        var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 280 };
         panel.Children.Add(sizeSlider);
         panel.Children.Add(hideWhenIdle);
         panel.Children.Add(idleSlider);
@@ -2429,45 +2421,45 @@ public sealed partial class EditorWindow : Window
         panel.Children.Add(clickOpacitySlider);
         panel.Children.Add(clickSizeSlider);
 
-        var dialog = new ContentDialog
+        _propertiesApply = () =>
         {
-            Title = "光标设置",
-            Content = panel,
-            PrimaryButtonText = "应用",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            RequestedTheme = ElementTheme.Dark,
-            XamlRoot = Root.XamlRoot,
+            var cursor = new CursorAppearance(
+                sizeScale: sizeSlider.Value,
+                hideWhenIdle: hideWhenIdle.IsChecked == true,
+                idleDelay: idleSlider.Value,
+                timeOffset: offsetSlider.Value,
+                clickColor: ParseColor(clickColorBox.Text, current.ClickColor),
+                clickOpacity: clickOpacitySlider.Value / 100,
+                clickSizeScale: clickSizeSlider.Value);
+            _project = _project.WithCursor(cursor);
+            SaveNow();
+            SetStatus(
+                $"光标设置已更新 · 大小 {cursor.SizeScale:0.##}×"
+                + $"{(cursor.HideWhenIdle ? " · 静止隐藏" : "")}");
         };
-
-        try
-        {
-            if (await ShowDialogGuardedAsync(dialog) != ContentDialogResult.Primary)
-            {
-                return;
-            }
-        }
-        catch
-        {
-            return;
-        }
-
-        var cursor = new CursorAppearance(
-            sizeScale: sizeSlider.Value,
-            hideWhenIdle: hideWhenIdle.IsChecked == true,
-            idleDelay: idleSlider.Value,
-            timeOffset: offsetSlider.Value,
-            clickColor: ParseColor(clickColorBox.Text, current.ClickColor),
-            clickOpacity: clickOpacitySlider.Value / 100,
-            clickSizeScale: clickSizeSlider.Value);
-        _project = _project.WithCursor(cursor);
-        SaveNow();
-        SetStatus(
-            $"光标设置已更新 · 大小 {cursor.SizeScale:0.##}×"
-            + $"{(cursor.HideWhenIdle ? " · 静止隐藏" : "")}");
+        ShowPropertiesPanel("光标设置", panel, _propertiesApply);
     }
 
     // ---------- 主轨缩略图 ----------
+
+    /// <summary>临时诊断：DOGSC_THUMB_DEBUG=1 时把缩略图链路写到临时日志。</summary>
+    private static void ThumbLog(string message)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("DOGSC_THUMB_DEBUG") != "1")
+            {
+                return;
+            }
+
+            File.AppendAllText(
+                Path.Combine(Path.GetTempPath(), "dogsc-thumb-debug.log"),
+                $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch
+        {
+        }
+    }
 
     private const int ThumbnailWidth = 128;
     private const int ThumbnailHeight = 72;
@@ -2501,6 +2493,7 @@ public sealed partial class EditorWindow : Window
         }
 
         _thumbnailRefreshQueued = true;
+        ThumbLog($"schedule: pending={pending.Count} queued=true");
         if (pending.Count == 0)
         {
             _thumbnailRefreshQueued = false;
@@ -2510,6 +2503,7 @@ public sealed partial class EditorWindow : Window
         string videoPath = Path.Combine(
             _sessionDirectory,
             _project.Media.Screen.RelativePath);
+        ThumbLog($"schedule: video={videoPath} exists={File.Exists(videoPath)}");
         _ = Task.Run(() =>
         {
             var decoded = new List<(Guid Id, string Key, List<byte[]> Frames)>();
@@ -2520,6 +2514,7 @@ public sealed partial class EditorWindow : Window
                     id,
                     sourceStart,
                     sourceDuration);
+                ThumbLog($"decode: seg {id} frames={frames.Count}");
                 if (frames.Count > 0)
                 {
                     decoded.Add((id, $"{sourceStart:F2}:{sourceDuration:F2}", frames));
@@ -2528,7 +2523,7 @@ public sealed partial class EditorWindow : Window
 
             // 标志复位放在 UI 回调末尾：解码完成后、位图入缓存前仍有新编辑时，
             // 下一轮刷新会在本轮回调提交后再启动，避免与缓存写入并发。
-            _ = DispatcherQueue.TryEnqueue(async () =>
+            bool enqueued = DispatcherQueue.TryEnqueue(async () =>
             {
                 try
                 {
@@ -2545,6 +2540,7 @@ public sealed partial class EditorWindow : Window
                             }
                         }
 
+                        ThumbLog($"callback: key={key} bitmaps={bitmaps.Count}");
                         if (bitmaps.Count > 0)
                         {
                             _thumbnailCache[key] = bitmaps;
@@ -2558,6 +2554,7 @@ public sealed partial class EditorWindow : Window
                     _thumbnailRefreshQueued = false;
                 }
             });
+            ThumbLog($"schedule: enqueued={enqueued}");
         });
     }
 
@@ -2624,12 +2621,16 @@ public sealed partial class EditorWindow : Window
                 writer.DetachStream();
             }
 
+            // DataWriter 写完后流位置在末尾；BitmapImage 从当前位置读，
+            // 不回卷会直接 COMException。
+            stream.Seek(0);
             var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
             await bitmap.SetSourceAsync(stream);
             return bitmap;
         }
-        catch
+        catch (Exception exception)
         {
+            ThumbLog($"bitmap: EXC {exception.GetType().Name} {exception.Message}");
             return null;
         }
     }
@@ -2672,6 +2673,7 @@ public sealed partial class EditorWindow : Window
         }
 
         Timeline.SetThumbnails(thumbnails);
+        ThumbLog($"publish: segments={thumbnails.Count} frames={thumbnails.Sum(item => item.Frames.Count)}");
     }
 
     // ---------- 音频波形 ----------

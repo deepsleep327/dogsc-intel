@@ -38,37 +38,6 @@
             </StackPanel>
 
             <StackPanel
-                Grid.Column="1"
-                VerticalAlignment="Center"
-                Orientation="Horizontal"
-                Spacing="12">
-                <Button
-                    x:Name="PlayButton"
-                    Width="40"
-                    Height="40"
-                    Padding="0"
-                    AutomationProperties.Name="播放或暂停"
-                    Background="{StaticResource TokenAccentBrush}"
-                    BorderThickness="0"
-                    Click="PlayClick"
-                    CornerRadius="20"
-                    ToolTipService.ToolTip="播放 / 暂停（空格）">
-                    <FontIcon
-                        x:Name="PlayIcon"
-                        FontSize="15"
-                        Foreground="White"
-                        Glyph="&#xE768;" />
-                </Button>
-                <TextBlock
-                    x:Name="TimeText"
-                    VerticalAlignment="Center"
-                    FontFamily="Consolas"
-                    FontSize="14"
-                    Foreground="{StaticResource TokenInkBrush}"
-                    Text="00:00 / 00:00" />
-            </StackPanel>
-
-            <StackPanel
                 Grid.Column="2"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Center"
@@ -109,67 +78,154 @@
             </StackPanel>
         </Grid>
 
-        <!--  预览  -->
-        <Grid
-            Grid.Row="1"
-            Padding="24,14"
-            Background="{StaticResource TokenSurfaceMutedBrush}">
+        <!--  预览 + 右侧属性面板（画面/光标设置内嵌，对齐 macOS 版）  -->
+        <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+            <Grid
+                Padding="24,14"
+                Background="{StaticResource TokenSurfaceMutedBrush}">
+                <Border
+                    Background="#000000"
+                    BorderBrush="{StaticResource TokenHairlineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10">
+                    <Grid x:Name="PreviewSurface">
+                        <MediaPlayerElement
+                            x:Name="Preview"
+                            AreTransportControlsEnabled="False"
+                            RenderTransformOrigin="0,0"
+                            SizeChanged="PreviewSizeChanged"
+                            Stretch="Uniform">
+                            <MediaPlayerElement.RenderTransform>
+                                <CompositeTransform x:Name="PreviewZoomTransform" />
+                            </MediaPlayerElement.RenderTransform>
+                        </MediaPlayerElement>
+                        <Canvas x:Name="CursorOverlay" IsHitTestVisible="False">
+                            <Path
+                                x:Name="PreviewCursor"
+                                Width="22"
+                                Height="38"
+                                Data="M0,0 L0,18 L4.2,14 L7.2,20 L10.5,19 L7.5,13 L11.5,13 Z"
+                                Fill="White"
+                                Stroke="#E6000000"
+                                StrokeLineJoin="Round"
+                                StrokeThickness="1.1"
+                                Stretch="Uniform"
+                                Visibility="Collapsed" />
+                            <Ellipse
+                                x:Name="PreviewClick"
+                                Width="16"
+                                Height="16"
+                                Stroke="#FFCC55"
+                                StrokeThickness="2"
+                                Visibility="Collapsed" />
+                            <Ellipse
+                                x:Name="PreviewFocus"
+                                Width="14"
+                                Height="14"
+                                Stroke="#FFCC55"
+                                StrokeThickness="1.5"
+                                Visibility="Collapsed" />
+                        </Canvas>
+                        <Border
+                            x:Name="PreviewClickLayer"
+                            Background="Transparent"
+                            PointerPressed="PreviewPointerPressed" />
+                    </Grid>
+                </Border>
+                <TextBlock
+                    x:Name="PreviewHint"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="#991A1D21"
+                    Text="正在载入预览…" />
+
+                <!--  播放悬浮胶囊（对齐 macOS：控制随预览走，不占顶栏）  -->
+                <StackPanel
+                    x:Name="PlaybackPill"
+                    Orientation="Horizontal"
+                    Spacing="10"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,0,14"
+                    Padding="10,6"
+                    Background="#F2FFFFFF"
+                    BorderBrush="{StaticResource TokenHairlineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="24">
+                    <Button
+                        x:Name="PlayButton"
+                        Width="36"
+                        Height="36"
+                        Padding="0"
+                        AutomationProperties.Name="播放或暂停"
+                        Background="{StaticResource TokenAccentBrush}"
+                        BorderThickness="0"
+                        Click="PlayClick"
+                        CornerRadius="18"
+                        ToolTipService.ToolTip="播放 / 暂停（空格）">
+                        <FontIcon
+                            x:Name="PlayIcon"
+                            FontSize="14"
+                            Foreground="White"
+                            Glyph="&#xE768;" />
+                    </Button>
+                    <TextBlock
+                        x:Name="TimeText"
+                        VerticalAlignment="Center"
+                        Margin="2,0,6,0"
+                        FontFamily="Consolas"
+                        FontSize="13"
+                        Foreground="{StaticResource TokenInkBrush}"
+                        Text="00:00 / 00:00" />
+                </StackPanel>
+            </Grid>
+
             <Border
-                Background="#000000"
+                x:Name="PropertiesPanel"
+                Grid.Column="1"
+                Width="320"
+                Background="{StaticResource TokenSurfaceBrush}"
                 BorderBrush="{StaticResource TokenHairlineBrush}"
-                BorderThickness="1"
-                CornerRadius="10">
-                <Grid x:Name="PreviewSurface">
-                    <MediaPlayerElement
-                        x:Name="Preview"
-                        AreTransportControlsEnabled="False"
-                        RenderTransformOrigin="0,0"
-                        SizeChanged="PreviewSizeChanged"
-                        Stretch="Uniform">
-                        <MediaPlayerElement.RenderTransform>
-                            <CompositeTransform x:Name="PreviewZoomTransform" />
-                        </MediaPlayerElement.RenderTransform>
-                    </MediaPlayerElement>
-                    <Canvas x:Name="CursorOverlay" IsHitTestVisible="False">
-                        <Path
-                            x:Name="PreviewCursor"
-                            Width="22"
-                            Height="38"
-                            Data="M0,0 L0,18 L4.2,14 L7.2,20 L10.5,19 L7.5,13 L11.5,13 Z"
-                            Fill="White"
-                            Stroke="#E6000000"
-                            StrokeLineJoin="Round"
-                            StrokeThickness="1.1"
-                            Stretch="Uniform"
-                            Visibility="Collapsed" />
-                        <Ellipse
-                            x:Name="PreviewClick"
-                            Width="16"
-                            Height="16"
-                            Stroke="#FFCC55"
-                            StrokeThickness="2"
-                            Visibility="Collapsed" />
-                        <Ellipse
-                            x:Name="PreviewFocus"
-                            Width="14"
-                            Height="14"
-                            Stroke="#FFCC55"
-                            StrokeThickness="1.5"
-                            Visibility="Collapsed" />
-                    </Canvas>
-                    <Border
-                        x:Name="PreviewClickLayer"
-                        Background="Transparent"
-                        PointerPressed="PreviewPointerPressed" />
+                BorderThickness="1,0,0,0"
+                Visibility="Collapsed">
+                <Grid RowDefinitions="Auto,*,Auto">
+                    <Grid
+                        Padding="14,10"
+                        Background="{StaticResource TokenSurfaceBrush}"
+                        BorderBrush="{StaticResource TokenHairlineBrush}"
+                        BorderThickness="0,0,0,1"
+                        ColumnDefinitions="*,Auto">
+                        <TextBlock
+                            x:Name="PropertiesTitle"
+                            VerticalAlignment="Center"
+                            FontFamily="{StaticResource AppHeadingFont}"
+                            FontSize="14"
+                            Foreground="{StaticResource TokenInkBrush}"
+                            Text="画面外观" />
+                        <Button
+                            Grid.Column="1"
+                            Click="PropertiesCloseClick"
+                            Style="{StaticResource EditorQuietButton}"
+                            ToolTipService.ToolTip="收起面板">
+                            <FontIcon FontSize="13" Glyph="&#xE711;" />
+                        </Button>
+                    </Grid>
+                    <ScrollViewer
+                        x:Name="PropertiesHost"
+                        Grid.Row="1"
+                        Padding="14,10"
+                        VerticalScrollBarVisibility="Auto" />
+                    <Button
+                        x:Name="PropertiesApplyButton"
+                        Grid.Row="2"
+                        Margin="14,8,14,12"
+                        HorizontalAlignment="Stretch"
+                        Click="PropertiesApplyClick"
+                        Content="应用"
+                        Style="{StaticResource EditorPrimaryButton}" />
                 </Grid>
             </Border>
-            <TextBlock
-                x:Name="PreviewHint"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                FontSize="12"
-                Foreground="#991A1D21"
-                Text="正在载入预览…" />
         </Grid>
 
         <!--  时间线  -->
