@@ -277,4 +277,100 @@ public class CanvasExportTests
 
         return max;
     }
+
+    [Fact]
+    public void 画布壁纸背景与窗口拟物合成()
+    {
+        // 生成 64x48 纯蓝测试壁纸（PNG，WIC 编码）
+        string wallpaperPath = Path.Combine(Path.GetTempPath(), $"dogsc-wallpaper-{Guid.NewGuid():N}.png");
+        int w = 64, h = 48;
+        byte[] bgra = new byte[w * h * 4];
+        for (int offset = 0; offset < bgra.Length; offset += 4)
+        {
+            bgra[offset] = 250;       // B
+            bgra[offset + 1] = 120;   // G
+            bgra[offset + 2] = 30;    // R
+            bgra[offset + 3] = 255;
+        }
+
+        WritePng(bgra, w, h, wallpaperPath);
+        try
+        {
+            var appearance = new CanvasAppearance(
+                ratio: CanvasAspectRatio.Adaptive,
+                padding: 0.06,
+                cornerRadius: 0.05,
+                backgroundKind: CanvasBackgroundKind.Image,
+                backgroundImagePath: wallpaperPath,
+                backgroundBlur: 0,
+                mockup: CanvasMockupKind.Window);
+            var layout = CanvasLayoutSolver.Solve(appearance, w, h, w, h);
+            var composer = new CanvasComposer(layout, appearance);
+
+            // 内容帧：纯红
+            int cw = w, ch = h;
+            byte[] content = new byte[cw * ch * 4];
+            for (int offset = 0; offset < content.Length; offset += 4)
+            {
+                content[offset] = 30;    // B
+                content[offset + 1] = 30; // G
+                content[offset + 2] = 220; // R
+                content[offset + 3] = 255;
+            }
+
+            byte[] canvas = composer.Compose(content, cw, ch, CanvasMockupKind.Window);
+
+            // 内容中心：红色（内容覆盖）
+            int centerX = ((int)layout.ContentX + (int)layout.ContentWidth / 2) * 4
+                + (int)layout.ContentY * layout.CanvasWidth * 4
+                + (int)layout.ContentHeight / 2 * layout.CanvasWidth * 4;
+            Assert.True(canvas[centerX + 2] > 180, "内容中心应为内容红色");
+            // 左上角（留白区）：壁纸蓝色（cover 后占满）
+            int corner = 1 * 4 + 1 * layout.CanvasWidth * 4;
+            Assert.True(canvas[corner + 2] < 120, "留白角落应为壁纸色而非内容色");
+            // 拟物标题带：内容顶部一条带内有亮白像素
+            bool foundWhite = false;
+            int bandRow = (int)(layout.ContentY + layout.ContentHeight * 0.02) * layout.CanvasWidth * 4;
+            for (int x = (int)layout.ContentX; x < (int)(layout.ContentX + layout.ContentWidth); x++)
+            {
+                int offset = bandRow + x * 4;
+                if (canvas[offset] > 230 && canvas[offset + 1] > 230 && canvas[offset + 2] > 230)
+                {
+                    foundWhite = true;
+                    break;
+                }
+            }
+
+            Assert.True(foundWhite, "拟物标题带应存在亮白像素");
+        }
+        finally
+        {
+            File.Delete(wallpaperPath);
+        }
+    }
+
+    private static void WritePng(byte[] bgra, int width, int height, string path)
+    {
+        var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+        var encoderTask = Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(
+            Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId,
+            stream).AsTask();
+        var encoder = encoderTask.GetAwaiter().GetResult();
+        encoder.SetPixelData(
+            Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+            Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+            (uint)width,
+            (uint)height,
+            96,
+            96,
+            bgra);
+        encoder.FlushAsync().AsTask().GetAwaiter().GetResult();
+        var size = (int)stream.Size;
+        var reader = new Windows.Storage.Streams.DataReader(stream.GetInputStreamAt(0));
+        _ = reader.LoadAsync((uint)size).AsTask().GetAwaiter().GetResult();
+        var bytes = new byte[size];
+        reader.ReadBytes(bytes);
+        reader.DetachStream();
+        File.WriteAllBytes(path, bytes);
+    }
 }
