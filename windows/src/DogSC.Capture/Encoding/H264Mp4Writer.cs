@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using DogSC.Core.Project;
 using Vortice.MediaFoundation;
 
 namespace DogSC.Capture.Encoding;
@@ -43,7 +44,8 @@ internal static class MediaFoundationRuntime
 }
 
 /// <summary>
-/// 用 Media Foundation Sink Writer 把 RGB32 帧压成 H.264 MP4。
+/// 用 Media Foundation Sink Writer 把 RGB32 帧压成 H.264/H.265 MP4
+/// （HEVC 需要系统带硬件编码器；不可用时构造会抛错，由调用方回退）。
 /// 时间戳沿用采集帧的真实 PTS，导出阶段再做恒定帧率处理。
 /// </summary>
 public sealed class H264Mp4Writer : IDisposable
@@ -55,7 +57,12 @@ public sealed class H264Mp4Writer : IDisposable
     private long _lastTimestamp = -1;
     private bool _disposed;
 
-    public H264Mp4Writer(string outputPath, int width, int height, int fps)
+    public H264Mp4Writer(
+        string outputPath,
+        int width,
+        int height,
+        int fps,
+        CaptureCodec codec = CaptureCodec.H264)
     {
         if (width <= 0 || height <= 0)
         {
@@ -74,7 +81,9 @@ public sealed class H264Mp4Writer : IDisposable
 
             using IMFMediaType outputType = MediaFactory.MFCreateMediaType();
             outputType.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video).CheckError();
-            outputType.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.H264).CheckError();
+            outputType.Set(
+                MediaTypeAttributeKeys.Subtype,
+                codec == CaptureCodec.Hevc ? VideoFormatGuids.Hevc : VideoFormatGuids.H264).CheckError();
             outputType.Set(MediaTypeAttributeKeys.AvgBitrate, EstimateBitrate(Width, Height, _fps)).CheckError();
             outputType.Set(MediaTypeAttributeKeys.InterlaceMode, 2u).CheckError();
             outputType.Set(MediaTypeAttributeKeys.FrameSize, Pack(Width, Height)).CheckError();

@@ -35,42 +35,59 @@ internal static class IslandWindow
 
     private static string SettingsFile => Path.Combine(StateDirectory, "island-settings.json");
 
-    /// <summary>读取「录制时隐藏浮岛」偏好；文件缺失/损坏时默认隐藏（保护录制画面）。</summary>
-    public static bool LoadHidePreference()
+    /// <summary>浮岛持久化设置：防捕获偏好 + 录制编码。</summary>
+    internal sealed record IslandSettings(bool HideFromCapture, string Codec)
+    {
+        public static IslandSettings Default => new(true, "h264");
+    }
+
+    /// <summary>读取浮岛设置；文件缺失/损坏时用默认值。</summary>
+    public static IslandSettings LoadSettings()
     {
         try
         {
             if (!File.Exists(SettingsFile))
             {
-                return true;
+                return IslandSettings.Default;
             }
 
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(SettingsFile));
-            return !document.RootElement.TryGetProperty("hideFromCapture", out JsonElement value)
-                || value.ValueKind != JsonValueKind.False;
+            bool hide = !document.RootElement.TryGetProperty("hideFromCapture", out JsonElement hideValue)
+                || hideValue.ValueKind != JsonValueKind.False;
+            string codec = "h264";
+            if (document.RootElement.TryGetProperty("codec", out JsonElement codecValue)
+                && codecValue.ValueKind == JsonValueKind.String)
+            {
+                string raw = codecValue.GetString() ?? "h264";
+                codec = raw.Equals("hevc", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
+            }
+
+            return new IslandSettings(hide, codec);
         }
         catch
         {
-            return true;
+            return IslandSettings.Default;
         }
     }
 
-    public static void SaveHidePreference(bool hide)
+    public static void SaveSettings(IslandSettings settings)
     {
         try
         {
             Directory.CreateDirectory(StateDirectory);
             File.WriteAllText(
                 SettingsFile,
-                JsonSerializer.Serialize(new HidePreference(hide)));
+                JsonSerializer.Serialize(new
+                {
+                    hideFromCapture = settings.HideFromCapture,
+                    codec = settings.Codec,
+                }));
         }
         catch
         {
-            // 偏好写盘失败不影响当前会话。
+            // 设置写盘失败不影响当前会话。
         }
     }
-
-    internal sealed record HidePreference(bool HideFromCapture);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -158,7 +175,7 @@ internal static class IslandWindow
             ref ncPolicy,
             sizeof(int));
 
-        UpdateCaptureExclusion(window, LoadHidePreference());
+        UpdateCaptureExclusion(window, LoadSettings().HideFromCapture);
     }
 
     /// <summary>

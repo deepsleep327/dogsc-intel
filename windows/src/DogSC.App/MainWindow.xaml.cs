@@ -46,7 +46,8 @@ public sealed partial class MainWindow : Window
     private bool _busy;
     private bool _closeAfterStop;
     private bool _dragging;
-    private bool _hideIslandFromCapture = IslandWindow.LoadHidePreference();
+    private bool _hideIslandFromCapture;
+    private string _codec = "h264";
     private uint _islandDpi;
     private XamlRoot? _hookedXamlRoot;
     private (int Width, int Height, double Corner) _islandMetrics =
@@ -68,6 +69,10 @@ public sealed partial class MainWindow : Window
         };
         captureExclusionTimer.Tick += (_, _) => IslandWindow.UpdateCaptureExclusion(this, _hideIslandFromCapture);
         captureExclusionTimer.Start();
+
+        IslandWindow.IslandSettings settings = IslandWindow.LoadSettings();
+        _hideIslandFromCapture = settings.HideFromCapture;
+        _codec = settings.Codec;
 
         _islandDpi = IslandWindow.GetDpi(this);
         IslandRoot.Loaded += OnIslandRootLoaded;
@@ -223,12 +228,75 @@ public sealed partial class MainWindow : Window
         UpdateAreaText();
     }
 
+    private void CodecChecked(object sender, RoutedEventArgs e)
+    {
+        _codec = CodecHevc.IsChecked == true ? "hevc" : "h264";
+        IslandWindow.SaveSettings(new IslandWindow.IslandSettings(_hideIslandFromCapture, _codec));
+    }
+
+    /// <summary>打开最近一次录制的会话目录（按工程文件修改时间）。</summary>
+    private void ContinueLastProjectClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string root = ResolveRecordingsRoot();
+            if (!Directory.Exists(root))
+            {
+                _ = ShowErrorAsync("继续上次项目", "还没有任何录制记录。");
+                return;
+            }
+
+            string? latest = Directory
+                .EnumerateDirectories(root)
+                .Select(directory => Path.Combine(directory, "project.json"))
+                .Where(File.Exists)
+                .OrderByDescending(File.GetLastWriteTime)
+                .FirstOrDefault();
+            if (latest is null)
+            {
+                _ = ShowErrorAsync("继续上次项目", "还没有任何录制记录。");
+                return;
+            }
+
+            string sessionDirectory = Path.GetDirectoryName(latest)!;
+            if (_editorWindow is not null)
+            {
+                if (_editorSessionDirectory == sessionDirectory)
+                {
+                    _editorWindow.Activate();
+                    return;
+                }
+
+                _editorWindow.Close();
+                _editorWindow = null;
+                _editorSessionDirectory = null;
+            }
+
+            var editor = new EditorWindow(sessionDirectory);
+            editor.Closed += (_, _) =>
+            {
+                if (_editorWindow == editor)
+                {
+                    _editorWindow = null;
+                    _editorSessionDirectory = null;
+                }
+            };
+            _editorWindow = editor;
+            _editorSessionDirectory = sessionDirectory;
+            editor.Activate();
+        }
+        catch (Exception exception)
+        {
+            _ = ShowErrorAsync("继续上次项目失败", exception.Message);
+        }
+    }
+
     private void RefreshTargetsClick(object sender, RoutedEventArgs e) => RefreshTargets();
 
     private void HideFromCaptureToggled(object sender, RoutedEventArgs e)
     {
         _hideIslandFromCapture = HideFromCaptureToggle.IsOn;
-        IslandWindow.SaveHidePreference(_hideIslandFromCapture);
+        IslandWindow.SaveSettings(new IslandWindow.IslandSettings(_hideIslandFromCapture, _codec));
         IslandWindow.UpdateCaptureExclusion(this, _hideIslandFromCapture);
     }
 
@@ -250,6 +318,8 @@ public sealed partial class MainWindow : Window
         RefreshTargets();
         SaveLocationText.Text = $"保存到 {ResolveRecordingsRoot()}";
         HideFromCaptureToggle.IsOn = _hideIslandFromCapture;
+        CodecH264.IsChecked = _codec != "hevc";
+        CodecHevc.IsChecked = _codec == "hevc";
         UpdateAudioIcons();
         UpdateAreaText();
         ApplyIslandSize(SettingsWidth, SettingsHeight, 28);
@@ -358,7 +428,8 @@ public sealed partial class MainWindow : Window
             capture!,
             RecordSystemAudio: systemAudio,
             RecordMicrophone: microphone,
-            FrameRate: frameRate);
+            FrameRate: frameRate,
+            Codec: _codec == "hevc" ? CaptureCodec.Hevc : CaptureCodec.H264);
 
         _busy = true;
         RecordButton.IsEnabled = false;
@@ -422,7 +493,7 @@ public sealed partial class MainWindow : Window
                 windowName: window.Title,
                 selectedApplicationName: window.ProcessName,
                 captureFrameRate: rate,
-                captureCodec: CaptureCodec.H264,
+                captureCodec: _codec == "hevc" ? CaptureCodec.Hevc : CaptureCodec.H264,
                 recordsSystemAudio: systemAudio,
                 recordsMicrophone: microphone,
                 microphoneDeviceID: microphone ? "default" : null,
@@ -459,7 +530,7 @@ public sealed partial class MainWindow : Window
                 displayName: display.DisplayName,
                 area: _area,
                 captureFrameRate: rate,
-                captureCodec: CaptureCodec.H264,
+                captureCodec: _codec == "hevc" ? CaptureCodec.Hevc : CaptureCodec.H264,
                 recordsSystemAudio: systemAudio,
                 recordsMicrophone: microphone,
                 microphoneDeviceID: microphone ? "default" : null,

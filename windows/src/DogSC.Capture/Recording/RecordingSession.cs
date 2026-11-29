@@ -25,6 +25,8 @@ public sealed class RecordingSession : IDisposable
     private WavTrackRecorder? _systemAudio;
     private WavTrackRecorder? _microphone;
     private H264Mp4Writer? _writer;
+    private CaptureCodec _codecInUse = CaptureCodec.H264;
+    private bool _codecFallback;
     private ScreenCaptureEngine? _engine;
     private double? _systemAudioStart;
     private double? _microphoneStart;
@@ -109,7 +111,18 @@ public sealed class RecordingSession : IDisposable
         }
 
         (int width, int height, PixelRect? crop) = ResolveCaptureSize();
-        _writer = new H264Mp4Writer(_videoPath, width, height, _options.FrameRate);
+        try
+        {
+            _writer = new H264Mp4Writer(_videoPath, width, height, _options.FrameRate, _options.Codec);
+            _codecInUse = _options.Codec;
+        }
+        catch when (_options.Codec == CaptureCodec.Hevc)
+        {
+            // HEVC 编码器不可用（无硬件编码或驱动不支持）：回退 H.264 并提示。
+            _writer = new H264Mp4Writer(_videoPath, width, height, _options.FrameRate, CaptureCodec.H264);
+            _codecInUse = CaptureCodec.H264;
+            _codecFallback = true;
+        }
 
         IntPtr monitor = _options.Target.Kind == RecordingTargetKind.Window
             ? IntPtr.Zero
@@ -262,6 +275,11 @@ public sealed class RecordingSession : IDisposable
             throw new InvalidOperationException(
                 "录制没有产生任何视频画面，可能采集被系统中断；"
                 + "会话目录已保留，可在其中查看 session.json 与媒体文件。");
+        }
+
+        if (_codecFallback)
+        {
+            warnings.Add("HEVC 编码器不可用，本次录制已回退 H.264。");
         }
 
         _result = new RecordingResult(

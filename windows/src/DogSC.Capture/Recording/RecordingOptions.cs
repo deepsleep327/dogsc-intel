@@ -25,7 +25,8 @@ public sealed record RecordingOptions(
     CaptureConfiguration Capture,
     bool RecordSystemAudio,
     bool RecordMicrophone,
-    int FrameRate);
+    int FrameRate,
+    CaptureCodec Codec = CaptureCodec.H264);
 
 public sealed record RecordingTargetDescriptor
 {
